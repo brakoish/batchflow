@@ -4,9 +4,23 @@ import EmailProvider from 'next-auth/providers/email'
 import GoogleProvider from 'next-auth/providers/google'
 import CredentialsProvider from 'next-auth/providers/credentials'
 import { prisma } from '@/lib/prisma'
+import { lockWorker } from './workerPinSession'
 
 export const authOptions: NextAuthOptions = {
-  adapter: PrismaAdapter(prisma),
+  adapter: {
+    ...PrismaAdapter(prisma),
+    async createSession(data) {
+      return prisma.$transaction(async tx => {
+        const user = await tx.user.findUniqueOrThrow({ where: { id: data.userId }, select: { workerId: true } })
+        if (user.workerId) {
+          await lockWorker(tx, user.workerId)
+          const worker = await tx.worker.findUnique({ where: { id: user.workerId, archivedAt: null }, select: { id: true } })
+          if (!worker) throw new Error('Employee is archived')
+        }
+        return tx.session.create({ data })
+      })
+    },
+  },
   providers: [
     EmailProvider({
       server: process.env.EMAIL_SERVER,
@@ -27,7 +41,7 @@ export const authOptions: NextAuthOptions = {
         }
 
         const worker = await prisma.worker.findUnique({
-          where: { pin: credentials.pin },
+          where: { pin: credentials.pin, archivedAt: null },
           include: { user: true },
         })
 
@@ -52,6 +66,11 @@ export const authOptions: NextAuthOptions = {
     newUser: '/org/new',
   },
   callbacks: {
+    async signIn({ user }) {
+      if (!user.id) return true
+      const account = await prisma.user.findUnique({ where: { id: user.id }, select: { worker: { select: { archivedAt: true } } } })
+      return !account?.worker?.archivedAt
+    },
     async session({ session, user }) {
       if (session.user) {
         const dbUser = await prisma.user.findUnique({
@@ -64,15 +83,15 @@ export const authOptions: NextAuthOptions = {
             organizationId: true,
             role: true,
             workerId: true,
+            worker: { select: { archivedAt: true } },
           },
         })
 
-        if (dbUser) {
-          session.user.id = dbUser.id
-          session.user.organizationId = dbUser.organizationId
-          session.user.role = dbUser.role
-          session.user.workerId = dbUser.workerId
-        }
+        if (!dbUser || dbUser.worker?.archivedAt) return { ...session, user: undefined }
+        session.user.id = dbUser.id
+        session.user.organizationId = dbUser.organizationId
+        session.user.role = dbUser.role
+        session.user.workerId = dbUser.workerId
       }
       return session
     },

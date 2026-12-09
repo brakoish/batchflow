@@ -45,6 +45,8 @@ export async function POST() {
 
     return await prisma.$transaction(async tx => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${session.user.workerId}))`
+    const worker = await tx.worker.findUnique({ where: { id: session.user.workerId, organizationId: session.user.organizationId, archivedAt: null }, select: { id: true } })
+    if (!worker) return NextResponse.json({ error: 'Employee is unavailable' }, { status: 403 })
     // Check if already clocked in
     const existing = await tx.shift.findFirst({
       where: { workerId: session.user.workerId, status: 'ACTIVE' },

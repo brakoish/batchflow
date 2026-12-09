@@ -1,13 +1,14 @@
 'use client'
 
 import { useState } from 'react'
-import WorkerManager from './WorkerManager'
+import WorkerManager, { type ArchivedWorker } from './WorkerManager'
 import TimesheetClient from '@/app/timesheet/TimesheetClient'
 
 type Worker = {
   id: string
   name: string
   pin: string
+  canArchive: boolean
   role: string
   hourlyRate: number | null
   preferredLanguage: string
@@ -18,10 +19,12 @@ type Team = { id: string; name: string; members: { workerId: string }[] }
 
 export default function TeamHoursClient({
   workers,
+  archivedWorkers,
   teams,
   initialView,
 }: {
   workers: Worker[]
+  archivedWorkers: ArchivedWorker[]
   teams: Team[]
   initialView: 'people' | 'hours'
 }) {
@@ -49,10 +52,10 @@ export default function TeamHoursClient({
       </div>
 
       {view === 'people' ? (
-        <WorkerManager workers={workers} initialTeams={teams} />
+        <WorkerManager workers={workers} archivedWorkers={archivedWorkers} initialTeams={teams} />
       ) : (
         <TimesheetClient
-          workers={workers.filter((worker) => worker.role === 'WORKER' || worker.role === 'SUPERVISOR')}
+          workers={[...workers, ...archivedWorkers.map(worker => ({ ...worker, name: `${worker.name} (archived)` }))].filter((worker) => worker.role === 'WORKER' || worker.role === 'SUPERVISOR')}
           teams={teams}
         />
       )}

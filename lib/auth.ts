@@ -1,9 +1,8 @@
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/authOptions'
-import { cookies } from 'next/headers'
-import { prisma } from './prisma'
+import { getPinSessionWorker } from './workerPinSession'
 
-// Hybrid session that checks NextAuth first, then falls back to workerId cookie.
+// Hybrid session that checks NextAuth first, then falls back to a revocable PIN session.
 // Returns the NextAuth-style shape (session.user.X) so all API routes work unchanged.
 export async function getSession() {
   // Try NextAuth session first (Google/email users)
@@ -12,23 +11,7 @@ export async function getSession() {
     return nextAuthSession
   }
 
-  // Fall back to workerId cookie (PIN users)
-  const cookieStore = await cookies()
-  const workerId = cookieStore.get('workerId')?.value
-
-  if (!workerId) {
-    return null
-  }
-
-  const worker = await prisma.worker.findUnique({
-    where: { id: workerId },
-    select: {
-      id: true,
-      name: true,
-      role: true,
-      organizationId: true,
-    },
-  })
+  const worker = await getPinSessionWorker()
 
   if (!worker) {
     return null
@@ -57,7 +40,7 @@ export async function requireSession() {
 
 export async function requireOwner() {
   const session = await requireSession()
-  if (session.user.role !== 'OWNER') {
+  if (session.user.role !== 'OWNER' || !session.user.organizationId) {
     throw new Error('Forbidden: Owner access required')
   }
   return session

@@ -16,7 +16,7 @@ export default async function RemindersPage() {
       orderBy: { createdAt: 'asc' },
     }),
     prisma.worker.findMany({
-      where: { organizationId: session.organizationId, role: { in: ['WORKER', 'SUPERVISOR'] } },
+      where: { archivedAt: null, organizationId: session.organizationId, role: { in: ['WORKER', 'SUPERVISOR'] } },
       select: { id: true, name: true, role: true },
       orderBy: { name: 'asc' },
     }),

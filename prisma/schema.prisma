@@ -159,6 +159,8 @@ model Worker {
   id             String        @id @default(cuid())
   name           String
   pin            String        @unique
+  archivedAt     DateTime?
+  pinSessions    WorkerPinSession[]
   role           Role
   hourlyRate     Float?
   preferredLanguage String        @default("en")
@@ -181,6 +183,16 @@ model Worker {
   user           User?
 
   @@index([organizationId])
+  @@index([organizationId, archivedAt])
+}
+
+model WorkerPinSession {
+  tokenHash String @id
+  workerId  String
+  worker    Worker @relation(fields: [workerId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+
+  @@index([workerId])
 }
 
 model Reminder {

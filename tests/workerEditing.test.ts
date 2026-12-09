@@ -12,7 +12,7 @@ test('name-only edits omit unchanged sensitive employee settings', () => {
 test('worker update retains owner authorization and tenant target lookup and validates names', () => {
  assert.ok(api.includes('await requireOwner()'))
  assert.ok(api.includes('where: { id, organizationId: session.user.organizationId }'))
- const validation = api.split('    if (name !== undefined) {')[1].split('    if (role')[0].replace(/\n    }\s*$/, '')
+ const validation = api.split('if (name !== undefined) {')[1].split('if (role')[0].replace(/\n +}\s*$/, '')
  const validate = (name: unknown) => Function('name', 'NextResponse', 'updateData', validation + '; return updateData.name' ) (name, {json: (body: unknown) => body}, {})
  assert.equal(validate('  New Name  '), 'New Name')
  for (const name of ['', '   ', 12, {}, 'x'.repeat(121)]) assert.deepEqual(validate(name), {error:'Name must be between 1 and 120 characters'})

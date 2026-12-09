@@ -1,5 +1,5 @@
 import { getServerSession } from 'next-auth/next'
-import { cookies } from 'next/headers'
+import { getPinSessionWorker } from './workerPinSession'
 import { prisma } from '@/lib/prisma'
 import { authOptions } from './authOptions'
 
@@ -20,8 +20,9 @@ export async function getSession() {
   
   if (nextAuthSession?.user) {
     const workerPreference = nextAuthSession.user.workerId
-      ? await prisma.worker.findUnique({ where: { id: nextAuthSession.user.workerId }, select: { preferredLanguage: true } })
+      ? await prisma.worker.findUnique({ where: { id: nextAuthSession.user.workerId }, select: { preferredLanguage: true, archivedAt: true } })
       : null
+    if (workerPreference?.archivedAt) return null
     return {
       id: nextAuthSession.user.id,
       name: nextAuthSession.user.name,
@@ -34,25 +35,8 @@ export async function getSession() {
     }
   }
   
-  // Fall back to workerId cookie (PIN users)
-  const cookieStore = await cookies()
-  const workerId = cookieStore.get('workerId')?.value
-  
-  if (!workerId) {
-    return null
-  }
-  
-  const worker = await prisma.worker.findUnique({
-    where: { id: workerId },
-    select: {
-      id: true,
-      name: true,
-      role: true,
-      organizationId: true,
-      preferredLanguage: true,
-    },
-  })
-  
+  const worker = await getPinSessionWorker()
+
   if (!worker) {
     return null
   }
