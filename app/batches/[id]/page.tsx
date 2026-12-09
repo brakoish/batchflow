@@ -60,7 +60,7 @@ export default async function BatchDetailPage({
   ])
 
   const workers = await prisma.worker.findMany({
-    where: { role: { in: ['WORKER', 'SUPERVISOR'] }, organizationId: session.organizationId },
+    where: { archivedAt: null, role: { in: ['WORKER', 'SUPERVISOR'] }, organizationId: session.organizationId },
     select: { id: true, name: true },
     orderBy: { name: 'asc' },
   })

@@ -1,11 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
+import { randomBytes } from 'node:crypto'
+import { lockWorker } from '@/lib/workerPinSession'
 
 export async function POST(request: NextRequest) {
   try {
     const { slug, pin } = await request.json()
 
-    if (!slug || !pin || pin.length !== 4) {
+    if (typeof slug !== 'string' || typeof pin !== 'string' || !/^\d{4}$/.test(pin)) {
       return NextResponse.json({ error: 'Invalid request' }, { status: 400 })
     }
 
@@ -20,7 +22,7 @@ export async function POST(request: NextRequest) {
 
     // Find worker by PIN
     const worker = await prisma.worker.findUnique({
-      where: { pin },
+      where: { pin, archivedAt: null },
       select: {
         id: true,
         name: true,
@@ -41,41 +43,46 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    // Create or get User linked to this worker
-    let user = await prisma.user.findUnique({
-      where: { workerId: worker.id },
-    })
+    return await prisma.$transaction(async tx => {
+      await lockWorker(tx, worker.id)
+      const active = await tx.worker.findUnique({ where: { id: worker.id, pin, archivedAt: null, organizationId: organization.id } })
+      if (!active) return NextResponse.json({ error: 'Invalid PIN' }, { status: 401 })
 
-    if (!user) {
-      // Create user with workerPin for authentication
-      user = await prisma.user.create({
+      // Create or get User linked to this worker
+      let user = await tx.user.findUnique({
+        where: { workerId: worker.id },
+      })
+
+      if (!user) {
+        // The Worker row is the canonical PIN and identity.
+        user = await tx.user.create({
+          data: {
+            name: active.name,
+            role: active.role,
+            organizationId: worker.organizationId,
+            workerId: worker.id,
+          },
+        })
+      }
+
+      // Create a session for this user
+      const sessionToken = randomBytes(32).toString('hex')
+      await tx.session.create({
         data: {
-          name: worker.name,
-          role: worker.role,
-          organizationId: worker.organizationId,
-          workerId: worker.id,
-          workerPin: pin,
+          sessionToken,
+          userId: user.id,
+          expires: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000), // 7 days
         },
       })
-    }
 
-    // Create a session for this user
-    const sessionToken = `pin-${Math.random().toString(36).substring(2, 15)}${Math.random().toString(36).substring(2, 15)}`
-    await prisma.session.create({
-      data: {
+      return NextResponse.json({
         sessionToken,
-        userId: user.id,
-        expires: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000), // 7 days
-      },
-    })
-
-    return NextResponse.json({
-      sessionToken,
-      worker: {
-        id: worker.id,
-        name: worker.name,
-        role: worker.role,
-      },
+        worker: {
+          id: worker.id,
+          name: active.name,
+          role: active.role,
+        },
+      })
     })
   } catch (error) {
     console.error('Join organization error:', error)

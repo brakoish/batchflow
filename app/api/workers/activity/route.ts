@@ -4,14 +4,14 @@ import { requireOwner } from '@/lib/auth'
 
 export async function GET() {
   try {
-    await requireOwner()
+    const session = await requireOwner()
 
     // Today's activity per worker
     const startOfDay = new Date()
     startOfDay.setHours(0, 0, 0, 0)
 
     const workers = await prisma.worker.findMany({
-      where: { role: 'WORKER' },
+      where: { role: 'WORKER', organizationId: session.user.organizationId, archivedAt: null },
       select: {
         id: true,
         name: true,

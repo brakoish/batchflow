@@ -7,15 +7,19 @@ import TeamHoursClient from './TeamHoursClient'
 export default async function WorkersPage({ searchParams }: { searchParams?: { view?: string } }) {
   const session = await getSession()
   if (!session) redirect('/')
-  if (session.role !== 'OWNER') redirect('/batches')
+  if (session.role !== 'OWNER' || !session.organizationId) redirect('/batches')
 
-  const [workers, teams] = await Promise.all([prisma.worker.findMany({
-    where: { organizationId: session.organizationId },
-    select: { id: true, name: true, pin: true, role: true, hourlyRate: true, preferredLanguage: true, createdAt: true, workTeamMemberships: { select: { teamId: true } } },
+  const [workers, teams, archivedWorkers] = await Promise.all([prisma.worker.findMany({
+    where: { organizationId: session.organizationId, archivedAt: null },
+    select: { id: true, name: true, pin: true, role: true, hourlyRate: true, preferredLanguage: true, user: { select: { role: true } }, workTeamMemberships: { select: { teamId: true } } },
     orderBy: { name: 'asc' },
   }), prisma.workTeam.findMany({
     where: { organizationId: session.organizationId },
     select: { id: true, name: true, members: { select: { workerId: true } } },
+    orderBy: { name: 'asc' },
+  }), prisma.worker.findMany({
+    where: { organizationId: session.organizationId, archivedAt: { not: null } },
+    select: { id: true, name: true, role: true, hourlyRate: true, archivedAt: true },
     orderBy: { name: 'asc' },
   })])
 
@@ -27,7 +31,8 @@ export default async function WorkersPage({ searchParams }: { searchParams?: { v
           <p className="mt-1 text-sm text-muted-foreground">Manage employees and check weekly hours in one place.</p>
         </div>
         <TeamHoursClient
-          workers={JSON.parse(JSON.stringify(workers))}
+          workers={workers.map(({ user, ...worker }) => ({ ...worker, canArchive: worker.role !== 'OWNER' && user?.role !== 'OWNER' && worker.id !== (session.workerId || session.id) }))}
+          archivedWorkers={archivedWorkers.map(worker => ({ ...worker, archivedAt: worker.archivedAt!.toISOString() }))}
           teams={teams}
           initialView={searchParams?.view === 'hours' ? 'hours' : 'people'}
         />
