@@ -1,5 +1,7 @@
 'use client'
 
+import { effectiveCorrectionEnd, validateShiftCorrection } from '@/lib/shiftCorrection'
+
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { isCurrentHoursQuery } from '@/lib/operationalView'
 import { haptic } from '@/lib/haptic'
@@ -298,11 +300,7 @@ export default function TimesheetClient({ workers, teams }: { workers: Worker[];
     setEditingShift(shift)
     // Format dates for datetime-local input using org timezone
     setEditStart(toDateTimeLocalString(shift.startedAt, timezone))
-    if (shift.endedAt) {
-      setEditEnd(toDateTimeLocalString(shift.endedAt, timezone))
-    } else {
-      setEditEnd('')
-    }
+    setEditEnd('')
     setError('')
   }
 
@@ -313,11 +311,8 @@ export default function TimesheetClient({ workers, teams }: { workers: Worker[];
     const start = fromDateTimeLocalString(editStart, timezone)
     const end = editEnd ? fromDateTimeLocalString(editEnd, timezone) : null
 
-    if (!Number.isFinite(start.getTime()) || (end && !Number.isFinite(end.getTime()))) { setError('Enter a valid start and end time.'); return }
-    if (end && end <= start) {
-      setError('End time must be after start time')
-      return
-    }
+    const interval = validateShiftCorrection(start, end, editingShift.endedAt ? new Date(editingShift.endedAt) : null)
+    if (interval.error) { setError(interval.error); return }
 
     setLoading(true)
     setError('')
@@ -418,38 +413,44 @@ export default function TimesheetClient({ workers, teams }: { workers: Worker[];
             </h3>
           </div>
           <ul className="divide-y divide-amber-500/10">
-            {corrections.map((c) => (
-              <li key={c.id} className="px-4 py-3 flex flex-col sm:flex-row sm:items-center gap-3">
-                <div className="flex-1 min-w-0">
-                  <p className="text-sm font-medium text-foreground">{c.worker?.name}</p>
-                  <p className="text-xs text-muted-foreground mt-0.5">
-                    Original: {formatTimeInTz(c.shift.startedAt, timezone)}
-                    {c.shift.endedAt ? ` → ${formatTimeInTz(c.shift.endedAt, timezone)}` : ' (no end)'}
-                  </p>
-                  <p className="text-xs text-amber-700 dark:text-amber-300 mt-0.5">
-                    Requested: {formatTimeInTz(c.requestedStart, timezone)}
-                    {c.requestedEnd ? ` → ${formatTimeInTz(c.requestedEnd, timezone)}` : ' (no end)'}
-                  </p>
-                  {c.reason && (
-                    <p className="text-xs text-muted-foreground mt-0.5 italic">“{c.reason}”</p>
-                  )}
-                </div>
-                <div className="flex gap-2 shrink-0">
-                  <button
-                    onClick={() => handleReviewCorrection(c.id, 'APPROVED')}
-                    className="bf-btn bf-btn-success bf-btn-sm"
-                  >
-                    Approve
-                  </button>
-                  <button
-                    onClick={() => handleReviewCorrection(c.id, 'REJECTED')}
-                    className="bf-btn bf-btn-secondary bf-btn-sm"
-                  >
-                    Reject
-                  </button>
-                </div>
-              </li>
-            ))}
+            {corrections.map((c) => {
+              const effectiveEnd = effectiveCorrectionEnd<string>(c.requestedEnd, c.shift.endedAt)
+              return (
+                <li key={c.id} className="px-4 py-3 flex flex-col sm:flex-row sm:items-center gap-3">
+                  <div className="flex-1 min-w-0">
+                    <p className="text-sm font-medium text-foreground">{c.worker?.name}</p>
+                    <p className="text-xs text-muted-foreground mt-0.5">
+                      Original: {formatTimeInTz(c.shift.startedAt, timezone)}
+                      {c.shift.endedAt ? ` → ${formatTimeInTz(c.shift.endedAt, timezone)}` : ' (no end)'}
+                    </p>
+                    <p className="text-xs text-amber-700 dark:text-amber-300 mt-0.5">
+                      Requested: {formatTimeInTz(c.requestedStart, timezone)}
+                      {effectiveEnd
+                        ? ` → ${formatTimeInTz(effectiveEnd, timezone)}${c.requestedEnd == null ? ' (keeps recorded end)' : ''}`
+                        : ' (end time required before approval)'}
+                    </p>
+                    {c.reason && (
+                      <p className="text-xs text-muted-foreground mt-0.5 italic">“{c.reason}”</p>
+                    )}
+                  </div>
+                  <div className="flex gap-2 shrink-0">
+                    <button
+                      onClick={() => handleReviewCorrection(c.id, 'APPROVED')}
+                      disabled={!effectiveEnd || !!reviewingCorrection}
+                      className="bf-btn bf-btn-success bf-btn-sm"
+                    >
+                      Approve
+                    </button>
+                    <button
+                      onClick={() => handleReviewCorrection(c.id, 'REJECTED')}
+                      className="bf-btn bf-btn-secondary bf-btn-sm"
+                    >
+                      Reject
+                    </button>
+                  </div>
+                </li>
+              )
+            })}
           </ul>
         </div>
       )}
@@ -616,11 +617,11 @@ export default function TimesheetClient({ workers, teams }: { workers: Worker[];
                 <label htmlFor="shift-edit-end" className="text-xs text-muted-foreground block mb-1.5">End Time</label>
                 <input
                   type="datetime-local"
-                  id="shift-edit-end" disabled={loading} value={editEnd}
+                  id="shift-edit-end" required={!editingShift.endedAt} disabled={loading} value={editEnd}
                   onChange={(e) => setEditEnd(e.target.value)}
                   className="w-full px-3 py-3 bg-background border border-border rounded-lg text-foreground text-base focus:outline-none focus:border-primary"
                 />
-                <p className="text-xs text-muted-foreground mt-1">Leave blank if still on shift</p>
+                <p className="text-xs text-muted-foreground mt-1">{editingShift.endedAt ? `Leave blank to keep ${formatTimeInTz(editingShift.endedAt, timezone)}` : 'End time is required because this shift has no recorded end.'}</p>
               </div>
             </div>
 

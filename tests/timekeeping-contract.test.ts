@@ -7,7 +7,7 @@ test('shift writers serialize on the same worker identity', () => {
   const review = source('app/api/shifts/corrections/[id]/route.ts')
   assert.ok(review.indexOf('pg_advisory_xact_lock') < review.indexOf("current.status !== 'PENDING'"))
   assert.match(review, /overlap/)
-  assert.match(review, /endedAt: current.requestedEnd,/)
+  assert.match(review, /endedAt: interval\.end, status: 'COMPLETED'/)
 })
 test('payroll destruction is blocked and exports use stable identity', () => {
   assert.doesNotMatch(source('app/api/shifts/[id]/route.ts'), /shift\.delete\(/)
