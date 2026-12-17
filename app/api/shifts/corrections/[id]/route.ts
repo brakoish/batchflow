@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { getSession } from '@/lib/auth'
+import { validateShiftCorrection } from '@/lib/shiftCorrection'
 
 // PATCH — owner/supervisor approves or rejects a correction request
 export async function PATCH(
@@ -21,7 +22,7 @@ export async function PATCH(
 
   const correctionReq = await prisma.shiftCorrectionRequest.findFirst({
     where: { id: params.id, worker: { organizationId: session.user.organizationId! } },
-    include: { shift: true },
+    select: { workerId: true },
   })
 
   if (!correctionReq) return NextResponse.json({ error: 'Not found' }, { status: 404 })
@@ -31,10 +32,15 @@ export async function PATCH(
     if (current.status !== 'PENDING') return null
     if (action === 'APPROVED') {
       const start = current.requestedStart
-      const end = current.requestedEnd
-      if (!Number.isFinite(start.getTime()) || (end && (!Number.isFinite(end.getTime()) || end <= start))) throw new Error('Invalid shift interval')
-      const overlap = await tx.shift.findFirst({ where: { workerId: current.workerId, id: { not: current.shiftId }, ...(end ? { startedAt: { lt: end } } : {}), OR: [{ endedAt: null }, { endedAt: { gt: start } }] } })
-      if (overlap) throw new Error('Corrected interval overlaps another shift')
+      const shift = await tx.shift.findUniqueOrThrow({ where: { id: current.shiftId } })
+      const interval = validateShiftCorrection(start, current.requestedEnd, shift.endedAt)
+      if (interval.error) return { error: interval.error }
+      const overlap = await tx.shift.findFirst({ where: { workerId: current.workerId, id: { not: current.shiftId }, startedAt: { lt: interval.end }, OR: [{ endedAt: null }, { endedAt: { gt: start } }] } })
+      if (overlap) return { error: 'Corrected interval overlaps another shift' }
+      await tx.shift.update({
+        where: { id: current.shiftId },
+        data: { startedAt: start, endedAt: interval.end, status: 'COMPLETED' },
+      })
     }
     const updatedReq = await tx.shiftCorrectionRequest.update({
       where: { id: params.id },
@@ -45,18 +51,6 @@ export async function PATCH(
         reviewedAt: new Date(),
       },
     })
-
-    if (action === 'APPROVED') {
-      await tx.shift.update({
-        where: { id: correctionReq.shiftId },
-        data: {
-          startedAt: current.requestedStart,
-          endedAt: current.requestedEnd,
-          // If they had an open shift and we're setting an end time, mark completed
-          status: current.requestedEnd ? 'COMPLETED' : 'ACTIVE',
-        },
-      })
-    }
 
     return updatedReq
   }).catch((error: Error) => ({ error: error.message }))

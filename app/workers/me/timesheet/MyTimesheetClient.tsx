@@ -1,5 +1,7 @@
 'use client'
 
+import { validateShiftCorrection } from '@/lib/shiftCorrection'
+
 import { useState, useEffect, useRef } from 'react'
 import { useDialogFocus } from '@/app/components/useDialogFocus'
 import Link from 'next/link'
@@ -87,13 +89,17 @@ export default function MyTimesheetClient({ session, organizationName }: { sessi
     const toLocalInput = (iso: string) => toDateTimeLocalString(iso, timezone)
     setCorrectionShift(shift)
     setCorrStart(toLocalInput(shift.startedAt))
-    setCorrEnd(shift.endedAt ? toLocalInput(shift.endedAt) : '')
+    setCorrEnd('')
     setCorrReason('')
     setCorrMsg(null)
   }
 
   const submitCorrection = async () => {
     if (!correctionShift || !corrStart) return
+    const start = fromDateTimeLocalString(corrStart, timezone)
+    const end = corrEnd ? fromDateTimeLocalString(corrEnd, timezone) : null
+    const interval = validateShiftCorrection(start, end, correctionShift.endedAt ? new Date(correctionShift.endedAt) : null)
+    if (interval.error) { setCorrMsg(interval.error); return }
     setCorrSubmitting(true)
     setCorrMsg(null)
     try {
@@ -102,8 +108,8 @@ export default function MyTimesheetClient({ session, organizationName }: { sessi
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           shiftId: correctionShift.id,
-          requestedStart: fromDateTimeLocalString(corrStart, timezone).toISOString(),
-          requestedEnd: corrEnd ? fromDateTimeLocalString(corrEnd, timezone).toISOString() : null,
+          requestedStart: start.toISOString(),
+          requestedEnd: end?.toISOString() ?? null,
           reason: corrReason || null,
         }),
       })
@@ -467,10 +473,13 @@ export default function MyTimesheetClient({ session, organizationName }: { sessi
                   <label htmlFor="corrEnd" className="block text-xs font-medium text-muted-foreground mb-1.5">Correct end time</label>
                   <input
                     type="datetime-local"
-                    id="corrEnd" disabled={corrSubmitting} value={corrEnd}
+                    id="corrEnd" required={!correctionShift.endedAt} disabled={corrSubmitting} value={corrEnd}
                     onChange={(e) => setCorrEnd(e.target.value)}
                     className="w-full px-3 py-2.5 rounded-xl bg-muted border border-input text-foreground text-sm focus:outline-none focus:ring-2 focus:ring-ring"
                   />
+                  <p className="text-xs text-muted-foreground mt-1">
+                    {correctionShift.endedAt ? 'Leave blank to keep the recorded end time.' : 'End time is required because this shift has no recorded end.'}
+                  </p>
                 </div>
                 <div>
                   <label htmlFor="corrReason" className="block text-xs font-medium text-muted-foreground mb-1.5">Reason (optional)</label>
@@ -492,7 +501,7 @@ export default function MyTimesheetClient({ session, organizationName }: { sessi
 
               <button
                 onClick={submitCorrection}
-                disabled={corrSubmitting || !corrStart}
+                disabled={corrSubmitting || !corrStart || (!correctionShift.endedAt && !corrEnd)}
                 className="bf-btn bf-btn-primary bf-btn-lg bf-btn-full"
               >
                 {corrSubmitting ? 'Submitting…' : 'Submit Request'}
