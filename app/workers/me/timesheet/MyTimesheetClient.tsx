@@ -1,5 +1,7 @@
 'use client'
 
+import { validateShiftCorrection } from '@/lib/shiftCorrection'
+
 import { useState, useEffect, useRef } from 'react'
 import { useDialogFocus } from '@/app/components/useDialogFocus'
 import Link from 'next/link'
@@ -33,10 +35,10 @@ function sanitizeFilename(s: string): string {
 
 export default function MyTimesheetClient({ session, organizationName }: { session: Session; organizationName: string }) {
   const [shifts, setShifts] = useState<Shift[]>([])
-  const [timezone, setTimezone] = useState('America/New_York')
+  const timezone = session.timezone
   const [loadError, setLoadError] = useState('')
   const [loading, setLoading] = useState(true)
-  const [weekStart, setWeekStart] = useState<Date>(() => mondayOfWeek(new Date()))
+  const [weekStart, setWeekStart] = useState<Date>(() => mondayOfWeek(new Date(), timezone))
   const [sharing, setSharing] = useState(false)
   const [shareMsg, setShareMsg] = useState<string | null>(null)
   const shareCardRef = useRef<HTMLDivElement>(null)
@@ -54,8 +56,11 @@ export default function MyTimesheetClient({ session, organizationName }: { sessi
   const weekEnd = new Date(weekStart)
   weekEnd.setUTCDate(weekStart.getUTCDate() + 7)
 
+  const hoursRequest = useRef(0)
   const fetchShifts = async () => {
+    const requestId = ++hoursRequest.current
     setLoading(true)
+    setShifts([])
     setLoadError('')
     try {
       const from = fromDateTimeLocalString(`${weekStart.toISOString().slice(0, 10)}T00:00`, timezone).toISOString()
@@ -75,11 +80,13 @@ export default function MyTimesheetClient({ session, organizationName }: { sessi
           ...s,
           hasPendingCorrection: pendingShiftIds.has(s.id),
         }))
-        setShifts(allShifts)
-        setTimezone(data.timezone || 'America/New_York')
+        if (requestId === hoursRequest.current) setShifts(allShifts)
       }
-    } catch { setLoadError('Unable to load hours. Try changing weeks to retry.') }
-    setLoading(false)
+    } catch {
+      if (requestId === hoursRequest.current) setLoadError('Unable to load hours.')
+    } finally {
+      if (requestId === hoursRequest.current) setLoading(false)
+    }
   }
 
   const openCorrectionModal = (shift: Shift) => {
@@ -87,13 +94,17 @@ export default function MyTimesheetClient({ session, organizationName }: { sessi
     const toLocalInput = (iso: string) => toDateTimeLocalString(iso, timezone)
     setCorrectionShift(shift)
     setCorrStart(toLocalInput(shift.startedAt))
-    setCorrEnd(shift.endedAt ? toLocalInput(shift.endedAt) : '')
+    setCorrEnd('')
     setCorrReason('')
     setCorrMsg(null)
   }
 
   const submitCorrection = async () => {
     if (!correctionShift || !corrStart) return
+    const start = fromDateTimeLocalString(corrStart, timezone)
+    const end = corrEnd ? fromDateTimeLocalString(corrEnd, timezone) : null
+    const interval = validateShiftCorrection(start, end, correctionShift.endedAt ? new Date(correctionShift.endedAt) : null)
+    if (interval.error) { setCorrMsg(interval.error); return }
     setCorrSubmitting(true)
     setCorrMsg(null)
     try {
@@ -102,8 +113,8 @@ export default function MyTimesheetClient({ session, organizationName }: { sessi
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           shiftId: correctionShift.id,
-          requestedStart: fromDateTimeLocalString(corrStart, timezone).toISOString(),
-          requestedEnd: corrEnd ? fromDateTimeLocalString(corrEnd, timezone).toISOString() : null,
+          requestedStart: start.toISOString(),
+          requestedEnd: end?.toISOString() ?? null,
           reason: corrReason || null,
         }),
       })
@@ -287,11 +298,11 @@ export default function MyTimesheetClient({ session, organizationName }: { sessi
           <h1 className="text-lg font-semibold tracking-tight text-foreground">My Timesheet</h1>
         </div>
 
-        {loadError && <p role="alert">{loadError}</p>}
+        {loadError && <p role="alert">{loadError} <button className="bf-btn bf-btn-secondary" onClick={fetchShifts}>Retry</button></p>}
         {/* Week selector */}
         <div className="flex items-center justify-between gap-2 mb-4">
           <button
-            onClick={prevWeek}
+            aria-label="Previous week" onClick={prevWeek}
             className="min-h-[44px] px-4 py-2 rounded-xl bg-muted hover:bg-muted/80 border border-input active:scale-[0.97] text-foreground text-sm font-medium transition-all"
           >
             ← Prev
@@ -303,7 +314,7 @@ export default function MyTimesheetClient({ session, organizationName }: { sessi
             <p className="text-sm font-semibold text-foreground">{weekRangeLabel}</p>
           </div>
           <button
-            onClick={nextWeek}
+            aria-label="Next week" onClick={nextWeek}
             disabled={isThisWeek}
             className="min-h-[44px] px-4 py-2 rounded-xl bg-muted hover:bg-muted/80 border border-input active:scale-[0.97] text-foreground text-sm font-medium transition-all disabled:opacity-30 disabled:cursor-not-allowed"
           >
@@ -315,16 +326,18 @@ export default function MyTimesheetClient({ session, organizationName }: { sessi
         <div className="rounded-2xl bg-gradient-to-br from-emerald-500/10 to-emerald-500/5 border border-emerald-500/20 p-5 mb-4">
           <div className="flex items-center justify-between">
             <div>
-              <p className="text-[10px] font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400 mb-1">
-                Total this week
+              <p className="text-xs font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400 mb-1">
+                {isThisWeek ? 'Total this week' : 'Total for selected week'}
               </p>
               <p className="text-3xl font-bold text-foreground tabular-nums">
-                {loading ? '—' : formatDuration(shiftHours)}
+                {loading || loadError ? '—' : formatDuration(shiftHours)}
               </p>
-              <p className="text-xs text-muted-foreground mt-1">
-                {completedCount} completed shift{completedCount === 1 ? '' : 's'}
-                {inProgressCount > 0 && ` · ${inProgressCount} in progress`}
-              </p>
+              {!loading && !loadError && (
+                <p className="text-xs text-muted-foreground mt-1">
+                  {completedCount} completed shift{completedCount === 1 ? '' : 's'}
+                  {inProgressCount > 0 && ` · ${inProgressCount} in progress`}
+                </p>
+              )}
             </div>
             <ClockIcon className="w-10 h-10 text-emerald-500/60" />
           </div>
@@ -367,9 +380,9 @@ export default function MyTimesheetClient({ session, organizationName }: { sessi
           <div className="rounded-2xl border border-border bg-card p-8 text-center">
             <p className="text-sm text-muted-foreground">Loading…</p>
           </div>
-        ) : shifts.length === 0 ? (
+        ) : loadError ? null : shifts.length === 0 ? (
           <div className="rounded-2xl border border-border bg-card p-8 text-center">
-            <p className="text-sm text-muted-foreground">No shifts this week yet.</p>
+            <p className="text-sm text-muted-foreground">No shifts recorded for this week. Ask your manager to add any missing shifts.</p>
           </div>
         ) : (
           <div className="space-y-3">
@@ -428,9 +441,11 @@ export default function MyTimesheetClient({ session, organizationName }: { sessi
           </div>
         )}
 
-        <p className="mt-6 text-[11px] text-muted-foreground/70 text-center">
-          Tap the ✏ icon on any shift to request a time correction.
-        </p>
+        {shifts.length > 0 && (
+          <p className="mt-6 text-xs text-muted-foreground text-center">
+            Tap the pencil on a shift to request a time correction.
+          </p>
+        )}
 
         {/* Correction Request Modal */}
         {correctionShift && (
@@ -467,10 +482,13 @@ export default function MyTimesheetClient({ session, organizationName }: { sessi
                   <label htmlFor="corrEnd" className="block text-xs font-medium text-muted-foreground mb-1.5">Correct end time</label>
                   <input
                     type="datetime-local"
-                    id="corrEnd" disabled={corrSubmitting} value={corrEnd}
+                    id="corrEnd" required={!correctionShift.endedAt} disabled={corrSubmitting} value={corrEnd}
                     onChange={(e) => setCorrEnd(e.target.value)}
                     className="w-full px-3 py-2.5 rounded-xl bg-muted border border-input text-foreground text-sm focus:outline-none focus:ring-2 focus:ring-ring"
                   />
+                  <p className="text-xs text-muted-foreground mt-1">
+                    {correctionShift.endedAt ? 'Leave blank to keep the recorded end time.' : 'End time is required because this shift has no recorded end.'}
+                  </p>
                 </div>
                 <div>
                   <label htmlFor="corrReason" className="block text-xs font-medium text-muted-foreground mb-1.5">Reason (optional)</label>
@@ -492,7 +510,7 @@ export default function MyTimesheetClient({ session, organizationName }: { sessi
 
               <button
                 onClick={submitCorrection}
-                disabled={corrSubmitting || !corrStart}
+                disabled={corrSubmitting || !corrStart || (!correctionShift.endedAt && !corrEnd)}
                 className="bf-btn bf-btn-primary bf-btn-lg bf-btn-full"
               >
                 {corrSubmitting ? 'Submitting…' : 'Submit Request'}

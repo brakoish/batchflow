@@ -47,7 +47,7 @@ test('active fixed short runs expose finish without changing target; draft prese
 test('stock retains zero items and links after physical correction; lists respect chosen sort', () => {
   const stock = source('app/stock/page.tsx')
   assert.doesNotMatch(stock, /filter\(\(product\) => product.onHand > 0\)/)
-  assert.match(stock, /historical balances; physical count above is authoritative/)
+  assert.match(stock, /The total above includes physical counts/)
   const batches = source('app/batches/BatchListClient.tsx')
   assert.match(batches, /visibleBatches.filter\(isBatchReady\)/)
   assert.match(batches, /sortBy === 'newest'/)
@@ -55,13 +55,13 @@ test('stock retains zero items and links after physical correction; lists respec
   assert.match(batches, /filteredBatches.map\(renderBatch\)/)
 })
 
-test('all shift surfaces subscribe to updates and My Day formats with response timezone', () => {
+test('all shift surfaces subscribe to updates and My Day formats with the organization timezone', () => {
   for (const path of ['app/shift/ShiftScreen.tsx', 'app/workers/me/MyDayClient.tsx', 'app/batches/BatchListClient.tsx']) {
     assert.match(source(path), /addEventListener\('shift-changed'/)
   }
   assert.match(source('app/shift/ShiftScreen.tsx'), /if \(!shift\) \{ setElapsed\('0h 00m'\)/)
   const day = source('app/workers/me/MyDayClient.tsx')
-  assert.match(day, /localDateKey\(log.createdAt, responseTimezone\)/)
+  assert.match(day, /const timezone = session.timezone/)
   assert.match(day, /formatTimeInTz\(activeShift.startedAt, timezone\)/)
   assert.match(day, /dataError \? <div role="alert"/)
 })

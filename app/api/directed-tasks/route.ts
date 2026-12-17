@@ -1,3 +1,4 @@
+import { withOperationalLock } from '@/lib/operationalLock'
 import { NextRequest, NextResponse } from 'next/server'
 import { getSession } from '@/lib/session'
 import { prisma } from '@/lib/prisma'
@@ -12,7 +13,7 @@ export async function GET() {
   const workerId = session.workerId
   const organization = await prisma.organization.findUnique({where:{id:session.organizationId},select:{timezone:true}})
   const tasks = await prisma.directedTask.findMany({where:{organizationId:session.organizationId, archivedAt:null, ...(!manager ? {assignments:{some:{workerId:workerId || '__none__',removedAt:null}}} : {})},include,orderBy:[{position:'asc'},{createdAt:'asc'}]})
-  const workers = manager ? await prisma.worker.findMany({where:{organizationId:session.organizationId},select:{id:true,name:true},orderBy:{name:'asc'}}) : []
+  const workers = manager ? await prisma.worker.findMany({where:{organizationId:session.organizationId,archivedAt:null},select:{id:true,name:true},orderBy:{name:'asc'}}) : []
   const batches = manager ? await prisma.batch.findMany({where:{organizationId:session.organizationId,status:'ACTIVE'},select:{id:true,name:true,steps:{select:{id:true,name:true},orderBy:{order:'asc'}}},orderBy:{name:'asc'}}) : []
   // Workers never receive coworkers' assignment status or notes.
   return NextResponse.json({tasks: tasks.map(task => ({...task, assignments:task.assignments.filter(a => manager || a.workerId === workerId)})),workers,batches,manager,workerId,today:localDateKey(new Date(),organization?.timezone || 'America/New_York')}, {headers:{'Cache-Control':'no-store'}})
@@ -31,32 +32,34 @@ async function mutate(request: NextRequest) {
       if (!session.workerId || !TASK_STATUSES.includes(body.status)) throw new Error('Invalid status')
       const blockedNote = typeof body.blockedNote === 'string' ? body.blockedNote.trim() : ''
       if (blockedNote.length > 500 || (body.status === 'BLOCKED' && !blockedNote)) throw new Error('Explain what is blocking you (up to 500 characters)')
-      await prisma.$transaction(async tx => {
+      await withOperationalLock(session.organizationId, async tx => {
+        if (!await tx.worker.findUnique({where:{id:session.workerId, organizationId:session.organizationId, archivedAt:null},select:{id:true}})) throw new Error('Employee unavailable')
         const task = await tx.directedTask.findFirst({where:{id:body.id,organizationId:session.organizationId,archivedAt:null}})
         if (!task) throw new Error('Task unavailable')
         if (body.revision !== task.revision) throw new Error('Task changed. Refresh before updating.')
         const result = await tx.directedTaskAssignment.updateMany({where:{taskId:task.id,workerId:session.workerId,removedAt:null},data:{status:body.status,blockedNote:body.status==='BLOCKED'?blockedNote:'',seenRevision:task.contentRevision}})
         if (result.count !== 1) throw new Error('Assignment unavailable')
-      },{isolationLevel:'Serializable'})
+      })
       return NextResponse.json({ok:true})
     }
     if (!manager) return NextResponse.json({error:'Manager access required'},{status:403})
     if (body.action === 'archive') {
-      const result = await prisma.directedTask.updateMany({where:{id:body.id,organizationId:session.organizationId,revision:body.revision,archivedAt:null},data:{archivedAt:new Date(),updatedBy:session.id}})
+      const result = await withOperationalLock(session.organizationId, tx => tx.directedTask.updateMany({where:{id:body.id,organizationId:session.organizationId,revision:body.revision,archivedAt:null},data:{archivedAt:new Date(),updatedBy:session.id}}))
       if (!result.count) throw new Error('Task changed or unavailable. Refresh.')
       return NextResponse.json({ok:true})
     }
     const input = taskInput(body)
     const {workerIds,...data} = input
-    const task = await prisma.$transaction(async tx => {
-      const workers = await tx.worker.count({where:{id:{in:workerIds},organizationId:session.organizationId}})
-      if (workers !== workerIds.length) throw new Error('Employee unavailable')
+    const task = await withOperationalLock(session.organizationId, async tx => {
+      const previous = request.method === 'PATCH' ? await tx.directedTask.findFirst({where:{id:body.id,organizationId:session.organizationId,archivedAt:null},include}) : null
+      if (request.method === 'PATCH' && (!previous || body.revision !== previous.revision)) throw new Error('Task changed or unavailable. Refresh.')
+      const additions = workerIds.filter(id=>!previous?.assignments.some(a=>a.workerId===id && !a.removedAt))
+      const workers = await tx.worker.count({where:{id:{in:additions},organizationId:session.organizationId,archivedAt:null}})
+      if (workers !== additions.length) throw new Error('Employee unavailable')
       if (data.batchId && !await tx.batch.findFirst({where:{id:data.batchId,organizationId:session.organizationId,status:'ACTIVE'}})) throw new Error('Batch unavailable')
       if (data.stepId && !await tx.batchStep.findFirst({where:{id:data.stepId,batchId:data.batchId!}})) throw new Error('Step unavailable')
       if (request.method === 'POST') return tx.directedTask.create({data:{...data,organizationId:session.organizationId,createdBy:session.id,updatedBy:session.id,assignments:{create:workerIds.map(workerId=>({workerId}))}},include})
-      if (typeof body.id !== 'string') throw new Error('Task required')
-      const previous = await tx.directedTask.findFirst({where:{id:body.id,organizationId:session.organizationId,archivedAt:null},include})
-      if (!previous || body.revision !== previous.revision) throw new Error('Task changed or unavailable. Refresh.')
+      if (!previous) throw new Error('Task required')
       const changed = meaningfulTaskChange(previous,data)
       await tx.directedTaskAssignment.updateMany({where:{taskId:previous.id,removedAt:null,workerId:{notIn:workerIds}},data:{removedAt:new Date()}})
       for (const workerId of workerIds) {
@@ -65,7 +68,7 @@ async function mutate(request: NextRequest) {
         else if (old.removedAt) await tx.directedTaskAssignment.update({where:{id:old.id},data:{removedAt:null,status:'ASSIGNED',blockedNote:'',seenRevision:0}})
       }
       return tx.directedTask.update({where:{id:previous.id},data:{...data,revision:{increment:1},contentRevision:changed?{increment:1}:undefined,updatedBy:session.id},include})
-    },{isolationLevel:'Serializable'})
+    })
     return NextResponse.json({task},{status:request.method==='POST'?201:200})
   } catch (error) {
     console.error('Directed task request failed', error instanceof Error ? error.name : 'Error')

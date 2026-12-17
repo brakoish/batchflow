@@ -44,7 +44,7 @@ export async function GET(request: Request) {
     const shifts = await prisma.shift.findMany({
       where,
       orderBy: { startedAt: 'desc' },
-      take: 200,
+      take: dateFrom && dateTo ? undefined : 200,
     })
 
     const withHours = shifts.map((s) => ({

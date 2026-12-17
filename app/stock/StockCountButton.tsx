@@ -48,7 +48,7 @@ export default function StockCountButton({ recipeId, productId, productName, bas
 
   return (
     <>
-      <button type="button" onClick={() => { setQuantity(String(currentQuantity)); setNote(''); setError(''); setOpen(true) }} className="bf-btn bf-btn-secondary bf-btn-sm mt-3 w-full">
+      <button type="button" aria-label={`Count stock for ${productName}`} onClick={() => { setQuantity(String(currentQuantity)); setNote(''); setError(''); setOpen(true) }} className="bf-btn bf-btn-secondary bf-btn-sm mt-3 w-full">
         Count Stock
       </button>
       {open && (

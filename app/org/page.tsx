@@ -44,7 +44,7 @@ export default async function OrganizationPage() {
     where: { id: session.organizationId },
     select: { name: true, timezone: true },
   })
-  if (!organization) redirect('/org/new')
+  if (!organization) redirect('/')
 
   return (
     <AppShell session={session} organizationName={organization.name}>

@@ -1,17 +1,19 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
-import { requireOwner } from '@/lib/auth'
+import { getSession } from '@/lib/auth'
+import { localDateKey, localMidnight } from '@/lib/timezone'
+import { finishedLogUnits, outputSteps } from '@/lib/inventory'
 
 export async function GET() {
   try {
-    await requireOwner()
-
-    // Today's activity per worker
-    const startOfDay = new Date()
-    startOfDay.setHours(0, 0, 0, 0)
+    const session = await getSession()
+    if (!session) return NextResponse.json({ error: 'Sign in required' }, { status: 401 })
+    const { timezone, organizationId, role, workerId } = session.user
+    const today = localDateKey(new Date(), timezone)
+    const range = { gte: localMidnight(today, timezone), lt: localMidnight(today, timezone, 1) }
 
     const workers = await prisma.worker.findMany({
-      where: { role: 'WORKER' },
+      where: { organizationId, archivedAt: null, ...(role === 'OWNER' ? { role: 'WORKER' as const } : { id: workerId }) },
       select: {
         id: true,
         name: true,
@@ -20,14 +22,14 @@ export async function GET() {
           select: { startedAt: true },
         },
         progressLogs: {
-          where: { createdAt: { gte: startOfDay } },
+          where: { createdAt: range, batchStep: { batch: { organizationId } } },
           select: {
-            quantity: true,
+            quantity: true, batchStepId: true,
             createdAt: true,
             batchStep: {
               select: {
-                unitLabel: true,
-                batch: { select: { name: true } },
+                unitRatio: true,
+                batch: { select: { name: true, steps: outputSteps } },
               },
             },
           },
@@ -41,7 +43,7 @@ export async function GET() {
       id: w.id,
       name: w.name,
       todayLogs: w.progressLogs.length,
-      todayUnits: w.progressLogs.reduce((sum, l) => sum + l.quantity, 0),
+      todayUnits: w.progressLogs.reduce((sum, l) => sum + finishedLogUnits(l), 0),
       batches: Array.from(new Set(w.progressLogs.map(l => l.batchStep.batch.name))),
       onShift: w.shifts.length > 0,
       lastActivity: w.progressLogs[0]?.createdAt?.toISOString() || null,
@@ -49,6 +51,6 @@ export async function GET() {
 
     return NextResponse.json({ workers: summary })
   } catch (error) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    return NextResponse.json({ error: 'Activity unavailable' }, { status: 500 })
   }
 }

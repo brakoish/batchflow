@@ -1,10 +1,12 @@
 'use client'
 
+import { effectiveCorrectionEnd, validateShiftCorrection } from '@/lib/shiftCorrection'
+
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { isCurrentHoursQuery } from '@/lib/operationalView'
 import { haptic } from '@/lib/haptic'
 import { formatDuration } from '@/lib/format'
-import { formatTimeInTz, formatDateInTz, toDateTimeLocalString, fromDateTimeLocalString } from '@/lib/timezone'
+import { localDateKey, localMidnight, organizationWeek, formatTimeInTz, formatDateInTz, toDateTimeLocalString, fromDateTimeLocalString } from '@/lib/timezone'
 import { useDialogFocus } from '@/app/components/useDialogFocus'
 import ConfirmModal from '@/app/components/ConfirmModal'
 import AddShift from './AddShift'
@@ -36,7 +38,7 @@ type ConfirmAction = {
   onConfirm: () => void
 }
 
-export default function TimesheetClient({ workers, teams }: { workers: Worker[]; teams: WorkTeam[] }) {
+export default function TimesheetClient({ workers, teams, timezone }: { timezone: string; workers: Worker[]; teams: WorkTeam[] }) {
   const requestId = useRef(0)
   const [readError, setReadError] = useState('')
   const [activeError, setActiveError] = useState('')
@@ -44,13 +46,9 @@ export default function TimesheetClient({ workers, teams }: { workers: Worker[];
   const [loadedQuery, setLoadedQuery] = useState('')
   const [reading, setReading] = useState(true)
   const [shifts, setShifts] = useState<Shift[]>([])
-  const [timezone, setTimezone] = useState('America/New_York')
   const [filterWorker, setFilterWorker] = useState('')
   const [filterTeam, setFilterTeam] = useState('')
-  const [exportMonth, setExportMonth] = useState(() => {
-    const now = new Date()
-    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
-  })
+  const [exportMonth, setExportMonth] = useState(() => localDateKey(new Date(), timezone).slice(0, 7))
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
   const [loading, setLoading] = useState(false)
@@ -120,16 +118,7 @@ export default function TimesheetClient({ workers, teams }: { workers: Worker[];
   const [weeklyTotalShifts, setWeeklyTotalShifts] = useState(0)
   const [weeklyEstimatedPay, setWeeklyEstimatedPay] = useState(0)
   const [weeklyMissingWages, setWeeklyMissingWages] = useState(0)
-  const [currentWeekStart, setCurrentWeekStart] = useState<Date>(() => {
-    // Get Monday of current week
-    const today = new Date()
-    const day = today.getDay()
-    const diff = day === 0 ? -6 : 1 - day // If Sunday (0), go back 6 days; otherwise go to Monday
-    const monday = new Date(today)
-    monday.setDate(today.getDate() + diff)
-    monday.setHours(0, 0, 0, 0)
-    return monday
-  })
+  const [currentWeekStart, setCurrentWeekStart] = useState(() => organizationWeek(new Date(), timezone).start)
   const [periodPreset, setPeriodPreset] = useState<'this' | 'last' | 'custom'>('this')
   const [customFrom, setCustomFrom] = useState('')
   const [customTo, setCustomTo] = useState('')
@@ -145,7 +134,6 @@ export default function TimesheetClient({ workers, teams }: { workers: Worker[];
       if (res.ok) {
         const data = await res.json()
         setActiveShifts(data.shifts || [])
-        setTimezone(data.timezone || 'America/New_York')
       }
     } catch { setActiveError('Active shifts are unavailable. Previously loaded status may be out of date.') }
   }
@@ -158,8 +146,8 @@ export default function TimesheetClient({ workers, teams }: { workers: Worker[];
       const params = new URLSearchParams()
       if (filterWorker) params.append('workerId', filterWorker)
       if (filterTeam) params.append('teamId', filterTeam)
-      if (dateFrom) params.append('from', dateFrom)
-      if (dateTo) params.append('to', dateTo)
+      if (dateFrom) params.append('from', localMidnight(dateFrom, timezone).toISOString())
+      if (dateTo) params.append('to', new Date(localMidnight(dateTo, timezone, 1).getTime() - 1).toISOString())
 
       const res = await fetch(`/api/shifts/all?${params}`, { cache: "no-store" })
       if (!res.ok) throw new Error('Hours unavailable. Retry to load this filter.')
@@ -168,7 +156,6 @@ export default function TimesheetClient({ workers, teams }: { workers: Worker[];
         if (id !== requestId.current) return
         setLoadedQuery(queryKey)
         setShifts(data.shifts || [])
-        setTimezone(data.timezone || 'America/New_York')
       }
     } catch { if (id === requestId.current) setReadError('Hours unavailable. Retry to load this filter; no totals are shown.') }
     finally { if (id === requestId.current) setReading(false) }
@@ -189,16 +176,10 @@ export default function TimesheetClient({ workers, teams }: { workers: Worker[];
         return
       }
       if (periodPreset === 'custom' && customFrom > customTo) { setReadError('From date must be before To date.'); return }
-      const rangeStart = periodPreset === 'custom' && customFrom
-        ? new Date(`${customFrom}T00:00:00`)
-        : new Date(currentWeekStart)
-      const rangeEnd = periodPreset === 'custom' && customTo
-        ? new Date(`${customTo}T23:59:59.999`)
-        : new Date(currentWeekStart)
-      if (periodPreset !== 'custom') {
-        rangeEnd.setDate(currentWeekStart.getDate() + 6)
-        rangeEnd.setHours(23, 59, 59, 999)
-      }
+      const custom = periodPreset === 'custom'
+      const rangeStart = custom ? localMidnight(customFrom, timezone) : currentWeekStart
+      const nextDay = custom ? localMidnight(customTo, timezone, 1) : localMidnight(localDateKey(currentWeekStart, timezone), timezone, 7)
+      const rangeEnd = new Date(nextDay.getTime() - 1)
 
       const params = new URLSearchParams()
       params.append('from', rangeStart.toISOString())
@@ -217,7 +198,6 @@ export default function TimesheetClient({ workers, teams }: { workers: Worker[];
         setWeeklyTotalShifts(data.totalShifts || 0)
         setWeeklyEstimatedPay(data.estimatedPay || 0)
         setWeeklyMissingWages(data.missingWageCount || 0)
-        setTimezone(data.timezone || 'America/New_York')
       }
     } catch { if (id === requestId.current) setReadError('Hours unavailable. Retry to load this filter; no totals are shown.') }
     finally { if (id === requestId.current) setReading(false) }
@@ -258,19 +238,13 @@ export default function TimesheetClient({ workers, teams }: { workers: Worker[];
     haptic('light')
     setPeriodPreset(period)
     if (period === 'custom') return
-    const today = new Date()
-    const day = today.getDay()
-    const monday = new Date(today)
-    monday.setDate(today.getDate() + (day === 0 ? -6 : 1 - day) - (period === 'last' ? 7 : 0))
-    monday.setHours(0, 0, 0, 0)
-    setCurrentWeekStart(monday)
+    setCurrentWeekStart(organizationWeek(new Date(), timezone, period === 'last' ? -1 : 0).start)
   }
 
   const formatWeekRange = (start: Date) => {
-    const end = new Date(start)
-    end.setDate(start.getDate() + 6)
-    const startStr = start.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-    const endStr = end.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+    const end = localMidnight(localDateKey(start, timezone), timezone, 6)
+    const startStr = start.toLocaleDateString('en-US', { timeZone: timezone, month: 'short', day: 'numeric' })
+    const endStr = end.toLocaleDateString('en-US', { timeZone: timezone, month: 'short', day: 'numeric', year: 'numeric' })
     return `Week of ${startStr} - ${endStr}`
   }
 
@@ -298,11 +272,7 @@ export default function TimesheetClient({ workers, teams }: { workers: Worker[];
     setEditingShift(shift)
     // Format dates for datetime-local input using org timezone
     setEditStart(toDateTimeLocalString(shift.startedAt, timezone))
-    if (shift.endedAt) {
-      setEditEnd(toDateTimeLocalString(shift.endedAt, timezone))
-    } else {
-      setEditEnd('')
-    }
+    setEditEnd('')
     setError('')
   }
 
@@ -313,11 +283,8 @@ export default function TimesheetClient({ workers, teams }: { workers: Worker[];
     const start = fromDateTimeLocalString(editStart, timezone)
     const end = editEnd ? fromDateTimeLocalString(editEnd, timezone) : null
 
-    if (!Number.isFinite(start.getTime()) || (end && !Number.isFinite(end.getTime()))) { setError('Enter a valid start and end time.'); return }
-    if (end && end <= start) {
-      setError('End time must be after start time')
-      return
-    }
+    const interval = validateShiftCorrection(start, end, editingShift.endedAt ? new Date(editingShift.endedAt) : null)
+    if (interval.error) { setError(interval.error); return }
 
     setLoading(true)
     setError('')
@@ -418,38 +385,44 @@ export default function TimesheetClient({ workers, teams }: { workers: Worker[];
             </h3>
           </div>
           <ul className="divide-y divide-amber-500/10">
-            {corrections.map((c) => (
-              <li key={c.id} className="px-4 py-3 flex flex-col sm:flex-row sm:items-center gap-3">
-                <div className="flex-1 min-w-0">
-                  <p className="text-sm font-medium text-foreground">{c.worker?.name}</p>
-                  <p className="text-xs text-muted-foreground mt-0.5">
-                    Original: {formatTimeInTz(c.shift.startedAt, timezone)}
-                    {c.shift.endedAt ? ` → ${formatTimeInTz(c.shift.endedAt, timezone)}` : ' (no end)'}
-                  </p>
-                  <p className="text-xs text-amber-700 dark:text-amber-300 mt-0.5">
-                    Requested: {formatTimeInTz(c.requestedStart, timezone)}
-                    {c.requestedEnd ? ` → ${formatTimeInTz(c.requestedEnd, timezone)}` : ' (no end)'}
-                  </p>
-                  {c.reason && (
-                    <p className="text-xs text-muted-foreground mt-0.5 italic">“{c.reason}”</p>
-                  )}
-                </div>
-                <div className="flex gap-2 shrink-0">
-                  <button
-                    onClick={() => handleReviewCorrection(c.id, 'APPROVED')}
-                    className="bf-btn bf-btn-success bf-btn-sm"
-                  >
-                    Approve
-                  </button>
-                  <button
-                    onClick={() => handleReviewCorrection(c.id, 'REJECTED')}
-                    className="bf-btn bf-btn-secondary bf-btn-sm"
-                  >
-                    Reject
-                  </button>
-                </div>
-              </li>
-            ))}
+            {corrections.map((c) => {
+              const effectiveEnd = effectiveCorrectionEnd<string>(c.requestedEnd, c.shift.endedAt)
+              return (
+                <li key={c.id} className="px-4 py-3 flex flex-col sm:flex-row sm:items-center gap-3">
+                  <div className="flex-1 min-w-0">
+                    <p className="text-sm font-medium text-foreground">{c.worker?.name}</p>
+                    <p className="text-xs text-muted-foreground mt-0.5">
+                      Original: {formatTimeInTz(c.shift.startedAt, timezone)}
+                      {c.shift.endedAt ? ` → ${formatTimeInTz(c.shift.endedAt, timezone)}` : ' (no end)'}
+                    </p>
+                    <p className="text-xs text-amber-700 dark:text-amber-300 mt-0.5">
+                      Requested: {formatTimeInTz(c.requestedStart, timezone)}
+                      {effectiveEnd
+                        ? ` → ${formatTimeInTz(effectiveEnd, timezone)}${c.requestedEnd == null ? ' (keeps recorded end)' : ''}`
+                        : ' (end time required before approval)'}
+                    </p>
+                    {c.reason && (
+                      <p className="text-xs text-muted-foreground mt-0.5 italic">“{c.reason}”</p>
+                    )}
+                  </div>
+                  <div className="flex gap-2 shrink-0">
+                    <button
+                      onClick={() => handleReviewCorrection(c.id, 'APPROVED')}
+                      disabled={!effectiveEnd || !!reviewingCorrection}
+                      className="bf-btn bf-btn-success bf-btn-sm"
+                    >
+                      Approve
+                    </button>
+                    <button
+                      onClick={() => handleReviewCorrection(c.id, 'REJECTED')}
+                      className="bf-btn bf-btn-secondary bf-btn-sm"
+                    >
+                      Reject
+                    </button>
+                  </div>
+                </li>
+              )
+            })}
           </ul>
         </div>
       )}
@@ -457,6 +430,7 @@ export default function TimesheetClient({ workers, teams }: { workers: Worker[];
       {/* Summary-first navigation */}
       <div className="flex items-center justify-center gap-1 p-1 bg-muted rounded-lg w-fit mx-auto">
         <button
+          aria-pressed={viewMode === 'shifts'}
           onClick={() => { haptic('light'); setViewMode('shifts') }}
           className={`px-6 py-2.5 min-h-[44px] rounded-md text-sm font-medium transition-colors ${
             viewMode === 'shifts'
@@ -467,6 +441,7 @@ export default function TimesheetClient({ workers, teams }: { workers: Worker[];
           Shift details
         </button>
         <button
+          aria-pressed={viewMode === 'weekly'}
           onClick={() => { haptic('light'); setViewMode('weekly') }}
           className={`px-6 py-2.5 min-h-[44px] rounded-md text-sm font-medium transition-colors ${
             viewMode === 'weekly'
@@ -480,9 +455,9 @@ export default function TimesheetClient({ workers, teams }: { workers: Worker[];
 
       {/* Filters */}
       <div className="flex flex-col gap-3 sm:flex-row">
-        {teams.length > 0 && <select value={filterTeam} onChange={(e) => { setFilterTeam(e.target.value); if (e.target.value) setFilterWorker('') }} className="px-3 py-3 rounded-lg bg-card border border-border text-foreground text-sm focus:outline-none focus:border-primary"><option value="">All Employee Teams</option>{teams.map(team=><option key={team.id} value={team.id}>{team.name}</option>)}</select>}
+        {teams.length > 0 && <select aria-label="Employee team" value={filterTeam} onChange={(e) => { setFilterTeam(e.target.value); if (e.target.value) setFilterWorker('') }} className="px-3 py-3 rounded-lg bg-card border border-border text-foreground text-sm focus:outline-none focus:border-primary"><option value="">All Employee Teams</option>{teams.map(team=><option key={team.id} value={team.id}>{team.name}</option>)}</select>}
         <select
-          value={filterWorker}
+          aria-label="Employee" value={filterWorker}
           onChange={(e) => { setFilterWorker(e.target.value); if (e.target.value) setFilterTeam('') }}
           className="px-3 py-3 rounded-lg bg-card border border-border text-foreground text-sm focus:outline-none focus:border-primary"
         >
@@ -494,13 +469,13 @@ export default function TimesheetClient({ workers, teams }: { workers: Worker[];
         {viewMode === 'shifts' && <div className="flex gap-2 w-full sm:w-auto">
           <input
             type="date"
-            value={dateFrom}
+            aria-label="From date" value={dateFrom}
             onChange={(e) => setDateFrom(e.target.value)}
             className="flex-1 min-w-0 px-3 py-3 min-h-[44px] rounded-lg bg-card border border-border text-foreground text-sm focus:outline-none focus:border-primary"
           />
           <input
             type="date"
-            value={dateTo}
+            aria-label="Through date" value={dateTo}
             onChange={(e) => setDateTo(e.target.value)}
             className="flex-1 min-w-0 px-3 py-3 min-h-[44px] rounded-lg bg-card border border-border text-foreground text-sm focus:outline-none focus:border-primary"
           />
@@ -533,6 +508,7 @@ export default function TimesheetClient({ workers, teams }: { workers: Worker[];
               <button
                 key={value}
                 type="button"
+                aria-pressed={periodPreset === value}
                 onClick={() => selectPeriod(value)}
                 className={`min-h-[42px] rounded-lg px-2 text-sm font-medium ${periodPreset === value ? 'border border-border bg-card text-foreground shadow-sm' : 'text-muted-foreground'}`}
               >
@@ -563,7 +539,7 @@ export default function TimesheetClient({ workers, teams }: { workers: Worker[];
             <span className="text-emerald-600 dark:text-emerald-400 font-semibold tabular-nums">{formatMoney(totalPay)}</span>
             {missingWages > 0 && <span className="text-amber-600 dark:text-amber-400"> · {missingWages} wage{missingWages === 1 ? '' : 's'} not set</span>}
           </div>
-          <p className="mt-1 text-[11px] text-muted-foreground">Uses current hourly wages and completed shifts. Overtime, taxes, and deductions are not included.</p>
+          <p className="mt-1 text-xs text-muted-foreground">Uses current hourly wages and completed shifts. Overtime, taxes, and deductions are not included.</p>
         </div>
       ) : (
         <div className="text-sm">
@@ -616,11 +592,11 @@ export default function TimesheetClient({ workers, teams }: { workers: Worker[];
                 <label htmlFor="shift-edit-end" className="text-xs text-muted-foreground block mb-1.5">End Time</label>
                 <input
                   type="datetime-local"
-                  id="shift-edit-end" disabled={loading} value={editEnd}
+                  id="shift-edit-end" required={!editingShift.endedAt} disabled={loading} value={editEnd}
                   onChange={(e) => setEditEnd(e.target.value)}
                   className="w-full px-3 py-3 bg-background border border-border rounded-lg text-foreground text-base focus:outline-none focus:border-primary"
                 />
-                <p className="text-xs text-muted-foreground mt-1">Leave blank if still on shift</p>
+                <p className="text-xs text-muted-foreground mt-1">{editingShift.endedAt ? `Leave blank to keep ${formatTimeInTz(editingShift.endedAt, timezone)}` : 'End time is required because this shift has no recorded end.'}</p>
               </div>
             </div>
 
@@ -648,7 +624,7 @@ export default function TimesheetClient({ workers, teams }: { workers: Worker[];
       {queryReady && (viewMode === 'shifts' ? (
         <div className="space-y-2">
           {shifts.length === 0 ? (
-            <p className="text-sm text-muted-foreground text-center py-8">No shifts found</p>
+            <p className="text-sm text-muted-foreground text-center py-8">No shifts found. Check the dates and employee filters or add a missing shift.</p>
           ) : (
             shifts.map((shift) => {
               const isZeroLength = shift.hours < (1 / 60) // Less than 1 minute
@@ -705,7 +681,7 @@ export default function TimesheetClient({ workers, teams }: { workers: Worker[];
           {/* Weekly Summary Cards */}
           <div className="space-y-2">
             {weeklyData.length === 0 ? (
-              <p className="text-sm text-muted-foreground text-center py-8">No data for this week</p>
+              <p className="text-sm text-muted-foreground text-center py-8">No completed shifts for this period. Try another period or add a missing shift.</p>
             ) : (
               <>
                 {weeklyData.map((worker) => {
@@ -735,7 +711,7 @@ export default function TimesheetClient({ workers, teams }: { workers: Worker[];
                             {worker.estimatedPay === null ? 'Wage not set' : formatMoney(worker.estimatedPay)}
                           </p>
                           {worker.hourlyRate !== null && (
-                            <p className="text-[11px] text-muted-foreground tabular-nums">{formatMoney(worker.hourlyRate)}/hr</p>
+                            <p className="text-xs text-muted-foreground tabular-nums">{formatMoney(worker.hourlyRate)}/hr</p>
                           )}
                         </div>
                       </div>
@@ -744,7 +720,7 @@ export default function TimesheetClient({ workers, teams }: { workers: Worker[];
                         <div className="grid grid-cols-7 gap-1">
                           {dayKeys.map((day) => {
                             const label = new Date(day + 'T00:00:00').toLocaleDateString('en-US', { weekday: 'short' })
-                            const isToday = day === new Date().toISOString().split('T')[0]
+                            const isToday = day === localDateKey(new Date(), timezone)
                             return (
                               <div
                                 key={day}
@@ -791,13 +767,13 @@ export default function TimesheetClient({ workers, teams }: { workers: Worker[];
                         {formatMoney(weeklyEstimatedPay)} estimated
                       </p>
                       {weeklyMissingWages > 0 && (
-                        <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                        <p className="text-xs text-amber-600 dark:text-amber-400">
                           {weeklyMissingWages} wage{weeklyMissingWages === 1 ? '' : 's'} not set
                         </p>
                       )}
                     </div>
                   </div>
-                  <p className="mt-3 border-t border-emerald-500/15 pt-2 text-[11px] text-muted-foreground">
+                  <p className="mt-3 border-t border-emerald-500/15 pt-2 text-xs text-muted-foreground">
                     Estimate uses current hourly wages. Overtime, taxes, and deductions are not included.
                   </p>
                 </div>

@@ -251,10 +251,11 @@ export async function PATCH(
       if (!Array.isArray(workerIds)) {
         return NextResponse.json({ error: 'Invalid worker assignments' }, { status: 400 })
       }
-      const uniqueWorkerIds = [...new Set(workerIds as string[])]
+      const uniqueWorkerIds = [...new Set(workerIds as string[])].filter(workerId => !existingBatch.assignments.some(a => a.workerId === workerId))
       const validWorkers = await prisma.worker.count({
         where: {
           id: { in: uniqueWorkerIds },
+          archivedAt: null,
           organizationId: session.user.organizationId,
           role: { in: ['WORKER', 'SUPERVISOR'] },
         },
@@ -267,7 +268,7 @@ export async function PATCH(
       if (leadWorkerId) {
         const assignedIds = workerIds !== undefined ? [...new Set(workerIds as string[])] : existingBatch.assignments.map((a) => a.workerId)
         if (!assignedIds.includes(String(leadWorkerId))) return NextResponse.json({ error: 'Team lead must be assigned to this batch' }, { status: 400 })
-        const validLead = await prisma.worker.findFirst({ where: { id: String(leadWorkerId), organizationId: session.user.organizationId, role: { in: ['WORKER', 'SUPERVISOR'] } }, select: { id: true } })
+        const validLead = leadWorkerId === existingBatch.leadWorkerId || await prisma.worker.findFirst({ where: { id: String(leadWorkerId), archivedAt: null, organizationId: session.user.organizationId, role: { in: ['WORKER', 'SUPERVISOR'] } }, select: { id: true } })
         if (!validLead) return NextResponse.json({ error: 'Invalid team lead' }, { status: 400 })
       }
       updateData.leadWorkerId = leadWorkerId || null
@@ -335,10 +336,11 @@ export async function PATCH(
         })
       }
       if (workerIds !== undefined) {
-        await tx.batchAssignment.deleteMany({ where: { batchId: id } })
-        if (workerIds.length) {
+        await tx.batchAssignment.deleteMany({ where: { batchId: id, workerId: { notIn: workerIds } } })
+        const additions = [...new Set(workerIds as string[])].filter(workerId => !existingBatch.assignments.some(a => a.workerId === workerId))
+        if (additions.length) {
           await tx.batchAssignment.createMany({
-            data: [...new Set(workerIds as string[])].map((workerId) => ({ batchId: id, workerId })),
+            data: additions.map((workerId) => ({ batchId: id, workerId })),
           })
         }
       }

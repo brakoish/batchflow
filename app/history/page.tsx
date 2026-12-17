@@ -21,7 +21,6 @@ export default async function HistoryPage() {
       steps: { orderBy: { order: 'asc' } },
     },
     orderBy: { completedDate: 'desc' },
-    take: 50,
   })
 
   return (
@@ -29,7 +28,7 @@ export default async function HistoryPage() {
 
       <main className="max-w-3xl mx-auto px-4 py-5">
         <h1 className="text-lg font-semibold tracking-tight text-foreground mb-5">Batch History</h1>
-        <HistoryClient initialBatches={JSON.parse(JSON.stringify(batches))} />
+        <HistoryClient timezone={session.timezone} initialBatches={JSON.parse(JSON.stringify(batches))} />
       </main>
     </AppShell>
   )

@@ -3,7 +3,6 @@ import './globals.css'
 import { ThemeProvider } from './components/ThemeProvider'
 import NotificationManager from './components/NotificationManager'
 import UpdateNotifier from './components/UpdateNotifier'
-import { Providers } from './providers'
 
 export const metadata: Metadata = {
   title: 'BatchFlow',
@@ -67,13 +66,11 @@ export default function RootLayout({
         />
       </head>
       <body className="min-h-dvh">
-        <Providers>
-          <ThemeProvider>
-            <NotificationManager />
-            <UpdateNotifier />
-            {children}
-          </ThemeProvider>
-        </Providers>
+        <ThemeProvider>
+          <NotificationManager />
+          <UpdateNotifier />
+          {children}
+        </ThemeProvider>
       </body>
     </html>
   )

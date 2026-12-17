@@ -10,11 +10,13 @@ type Worker = {
   id: string
   name: string
   pin: string
+  canArchive: boolean
   role: string
   hourlyRate: number | null
   preferredLanguage: string
   workTeamMemberships: { teamId: string }[]
 }
+export type ArchivedWorker = { id: string; name: string; role: string; hourlyRate: number | null; archivedAt: string }
 type EmployeeTeam = { id: string; name: string }
 type ConfirmAction = {
   title: string
@@ -24,7 +26,7 @@ type ConfirmAction = {
   onConfirm: () => void
 }
 
-export default function WorkerManager({ workers, initialTeams }: { workers: Worker[]; initialTeams: EmployeeTeam[] }) {
+export default function WorkerManager({ workers, archivedWorkers, initialTeams }: { workers: Worker[]; archivedWorkers: ArchivedWorker[]; initialTeams: EmployeeTeam[] }) {
   const [teams, setTeams] = useState(initialTeams)
   const [name, setName] = useState('')
   const [pin, setPin] = useState('')
@@ -40,6 +42,7 @@ export default function WorkerManager({ workers, initialTeams }: { workers: Work
   const [editingWorker, setEditingWorker] = useState<Worker | null>(null)
   const [editPin, setEditPin] = useState('')
   const [editName, setEditName] = useState('')
+  const soleOwner = editingWorker?.role === 'OWNER' && !workers.some(w => w.role === 'OWNER' && w.id !== editingWorker.id)
   const [editRole, setEditRole] = useState<'WORKER' | 'SUPERVISOR' | 'OWNER'>('WORKER')
   const [editHourlyRate, setEditHourlyRate] = useState('')
   const [editPreferredLanguage, setEditPreferredLanguage] = useState('en')
@@ -48,6 +51,9 @@ export default function WorkerManager({ workers, initialTeams }: { workers: Work
   const [showEditModal, setShowEditModal] = useState(false)
   const [revealedPins, setRevealedPins] = useState<Set<string>>(new Set())
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null)
+  const [restoringId, setRestoringId] = useState<string | null>(null)
+  const [restorePin, setRestorePin] = useState('')
+  const [archiveError, setArchiveError] = useState('')
   const router = useRouter()
   const editorRef = useRef<HTMLDivElement>(null)
   const closeEditor = () => { setShowEditModal(false); setEditingWorker(null); setError('') }
@@ -135,31 +141,37 @@ export default function WorkerManager({ workers, initialTeams }: { workers: Work
     finally { setLoading(false) }
   }
 
-  const handleDeleteWorker = async (worker: Worker) => {
+  const handleArchiveWorker = async (worker: Worker) => {
     setConfirmAction({
-      title: `Delete ${worker.name}?`,
-      message: 'This removes the employee and cannot be undone.',
-      confirmLabel: 'Delete Employee',
+      title: `Archive ${worker.name}?`,
+      message: 'This signs the employee out and disables their PIN. Shift history and activity are kept.',
+      confirmLabel: 'Archive Employee',
       confirmStyle: 'danger',
-      onConfirm: () => performDeleteWorker(worker),
+      onConfirm: () => changeArchive(worker, 'archive'),
     })
   }
 
-  const performDeleteWorker = async (worker: Worker) => {
+  const changeArchive = async (worker: { id: string; name: string }, action: 'archive' | 'restore') => {
+    if (loading) return
+    setArchiveError(''); setError(''); setSuccess('')
     setConfirmAction(null)
     setLoading(true)
 
     try {
-      const res = await fetch(`/api/workers/${worker.id}`, { method: 'DELETE' })
+      const res = await fetch(`/api/workers/${worker.id}/archive`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(action === 'restore' ? { action, pin: restorePin } : { action }),
+      })
       if (!res.ok) { 
         const data = await res.json()
-        setError(data.error || 'Failed to delete')
+        setArchiveError(data.error || 'Unable to change employee status')
         return
       }
-      setSuccess(`Deleted ${worker.name}`)
+      setRestoringId(null); setRestorePin('')
+      setSuccess(`${action === 'archive' ? 'Archived' : 'Restored'} ${worker.name}`)
       router.refresh()
       setTimeout(() => setSuccess(''), 5000)
-    } catch { setError('Connection error') }
+    } catch { setArchiveError('Connection error') }
     finally { setLoading(false) }
   }
 
@@ -257,7 +269,7 @@ export default function WorkerManager({ workers, initialTeams }: { workers: Work
           </div>
         </div>
 
-        <div><p className="text-xs text-muted-foreground block mb-1.5">Preferred language</p><label className="block min-w-0 w-full"><span className="block basis-full text-xs font-medium text-muted-foreground">Preferred language</span><select value={preferredLanguage} onChange={(e) => setPreferredLanguage(e.target.value)} className="w-full px-3 py-2.5 bg-background border border-border rounded-md text-foreground text-sm"><option value="en">English</option><option value="zh-CN">简体中文 (Simplified Chinese)</option></select></label></div>
+        <div><label className="block min-w-0 w-full"><span className="block basis-full text-xs font-medium text-muted-foreground">Preferred language</span><select value={preferredLanguage} onChange={(e) => setPreferredLanguage(e.target.value)} className="w-full px-3 py-2.5 bg-background border border-border rounded-md text-foreground text-sm"><option value="en">English</option><option value="zh-CN">简体中文 (Simplified Chinese)</option></select></label></div>
         {teamPicker(teamIds, setTeamIds, newTeamName, setNewTeamName)}
 
         <div className="flex gap-2">
@@ -327,6 +339,7 @@ export default function WorkerManager({ workers, initialTeams }: { workers: Work
           <div className="flex gap-2">
             {(['WORKER', 'SUPERVISOR', 'OWNER'] as const).map((r) => (
               <button
+                disabled={soleOwner && r !== 'OWNER'}
                 key={r} aria-pressed={editRole === r}
                 onClick={() => setEditRole(r)}
                 className={`bf-select-btn flex-1 ${
@@ -339,6 +352,7 @@ export default function WorkerManager({ workers, initialTeams }: { workers: Work
               </button>
             ))}
           </div>
+          {soleOwner && <p className="text-sm text-muted-foreground">Assign another owner before changing this role.</p>}
 
           <div>
             <p className="text-xs text-muted-foreground block mb-1.5">Hourly wage (admin only)</p>
@@ -358,7 +372,7 @@ export default function WorkerManager({ workers, initialTeams }: { workers: Work
             </div>
           </div>
 
-          <div><p className="text-xs text-muted-foreground block mb-1.5">Preferred language</p><label className="block min-w-0 w-full"><span className="block basis-full text-xs font-medium text-muted-foreground">Preferred language</span><select value={editPreferredLanguage} onChange={(e) => setEditPreferredLanguage(e.target.value)} className="w-full px-3 py-2.5 bg-background border border-border rounded-md text-foreground text-sm"><option value="en">English</option><option value="zh-CN">简体中文 (Simplified Chinese)</option></select></label></div>
+          <div><label className="block min-w-0 w-full"><span className="block basis-full text-xs font-medium text-muted-foreground">Preferred language</span><select value={editPreferredLanguage} onChange={(e) => setEditPreferredLanguage(e.target.value)} className="w-full px-3 py-2.5 bg-background border border-border rounded-md text-foreground text-sm"><option value="en">English</option><option value="zh-CN">简体中文 (Simplified Chinese)</option></select></label></div>
           {teamPicker(editTeamIds, setEditTeamIds, editNewTeamName, setEditNewTeamName)}
 
           <div className="pt-3 border-t border-border">
@@ -441,21 +455,39 @@ export default function WorkerManager({ workers, initialTeams }: { workers: Work
             </div>
             <div className="flex items-center gap-2">
               <button
+                aria-label={`Edit ${worker.name}`}
                 onClick={() => openEditModal(worker)}
                 className="bf-btn bf-btn-secondary"
               >
                 Edit
               </button>
-              <button
-                onClick={() => handleDeleteWorker(worker)}
+              {worker.canArchive && <button
+                disabled={loading}
+                aria-label={`Archive ${worker.name}`}
+                onClick={() => handleArchiveWorker(worker)}
                 className="bf-btn bf-btn-soft-danger"
               >
-                Delete
-              </button>
+                Archive
+              </button>}
             </div>
           </div>
         ))}
       </div>
+
+      {archiveError && <p role="alert" className="mt-3 text-sm text-red-600">{archiveError}</p>}
+      {archivedWorkers.length > 0 && <section className="mt-6 space-y-3" aria-labelledby="archived-employees">
+        <h2 id="archived-employees" className="font-semibold">Archived employees</h2>
+        {archivedWorkers.map(worker => <div key={worker.id} className="bg-card border border-border rounded-lg p-4">
+          <p className="mb-2 text-sm font-medium">{worker.name} <span className="text-muted-foreground">· {worker.role}</span></p>
+          {worker.role !== 'OWNER' && (restoringId === worker.id ? <form className="flex flex-wrap items-end gap-2" onSubmit={e => { e.preventDefault(); void changeArchive(worker, 'restore') }}>
+            <label className="text-sm">New four-digit PIN
+              <input className="bf-input block" type="password" inputMode="numeric" autoComplete="new-password" pattern="[0-9]{4}" maxLength={4} required value={restorePin} onChange={e => setRestorePin(e.target.value)} />
+            </label>
+            <button className="bf-btn bf-btn-primary" disabled={loading}>Restore employee</button>
+            <button type="button" className="bf-btn bf-btn-secondary" disabled={loading} onClick={() => { setRestoringId(null); setRestorePin(''); setArchiveError('') }}>Cancel</button>
+          </form> : <button type="button" className="bf-btn bf-btn-secondary" disabled={loading} onClick={() => { setRestoringId(worker.id); setRestorePin(''); setArchiveError('') }}>Restore</button>)}
+        </div>)}
+      </section>}
 
       <ConfirmModal
         open={!!confirmAction}

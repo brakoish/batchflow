@@ -31,13 +31,13 @@ export default async function NewBatchPage() {
       orderBy: { name: 'asc' },
     }),
     prisma.worker.findMany({
-      where: { role: { in: ['WORKER', 'SUPERVISOR'] }, organizationId: session.organizationId },
+      where: { archivedAt: null, role: { in: ['WORKER', 'SUPERVISOR'] }, organizationId: session.organizationId },
       select: { id: true, name: true },
       orderBy: { name: 'asc' },
     }),
     prisma.workTeam.findMany({
       where: { organizationId: session.organizationId },
-      select: { id: true, name: true, members: { select: { workerId: true } } },
+      select: { id: true, name: true, members: { where: { worker: { archivedAt: null } }, select: { workerId: true } } },
       orderBy: { name: 'asc' },
     }),
   ])

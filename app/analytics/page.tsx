@@ -1,3 +1,6 @@
+import { getFinishedOutputStep, getProducedBaseUnits, outputSteps, finishedLogUnits, productionRate } from '@/lib/inventory'
+import { getProductStock } from '@/lib/stock'
+import { organizationWeek } from '@/lib/timezone'
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import { getSession } from '@/lib/session'
@@ -32,22 +35,10 @@ function getCountSteps(steps: AnalyticsStep[]) {
   return steps.filter(step => step.type === 'COUNT' && !isSkipped(step))
 }
 
-function getProducedBaseUnits(steps: AnalyticsStep[]) {
-  const countSteps = getCountSteps(steps)
-  if (!countSteps.length) return 0
-  return Math.max(...countSteps.map(step => Math.floor(step.completedQuantity * (step.unitRatio || 1))))
-}
-
 function getLatestLog(steps: AnalyticsStep[]) {
   return steps
     .flatMap(step => (step.progressLogs || []).map(log => ({ ...log, step })))
     .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())[0] || null
-}
-
-function getOutputStep(steps: AnalyticsStep[]) {
-  return getCountSteps(steps).sort((a, b) => (
-    Math.floor(b.completedQuantity * (b.unitRatio || 1)) - Math.floor(a.completedQuantity * (a.unitRatio || 1))
-  ))[0] || null
 }
 
 function getBottleneckStep(steps: AnalyticsStep[]) {
@@ -66,9 +57,9 @@ function formatDays(days: number | null) {
   return `About ${Math.ceil(days)} days`
 }
 
-function formatDate(date: Date | null) {
+function formatDate(date: Date | null, timezone: string) {
   if (!date) return 'No estimate'
-  return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+  return date.toLocaleDateString('en-US', { timeZone: timezone, month: 'short', day: 'numeric' })
 }
 
 function StatCard({ label, value, detail, tone = 'default' }: { label: string; value: string | number; detail: string; tone?: 'default' | 'good' | 'warn' | 'bad' }) {
@@ -82,7 +73,7 @@ function StatCard({ label, value, detail, tone = 'default' }: { label: string; v
 
   return (
     <div className="rounded-xl border border-border bg-card p-4">
-      <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">{label}</p>
+      <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{label}</p>
       <p className={`mt-1 text-2xl font-bold tabular-nums ${toneClass}`}>{value}</p>
       <p className="text-xs text-muted-foreground">{detail}</p>
     </div>
@@ -100,7 +91,10 @@ export default async function AnalyticsPage() {
   const thirtyDaysAgo = new Date(now.getTime() - 30 * DAY_MS)
   const ninetyDaysAgo = new Date(now.getTime() - 90 * DAY_MS)
 
-  const [activeBatches, historicalBatches, recentLogs, recentRemovals, recentShifts] = await Promise.all([
+  const week = organizationWeek(now, session.timezone)
+  const range = { gte: week.start, lt: week.end }
+  const [products, activeBatches, historicalBatches, recentLogs, recentRemovals, recentShifts] = await Promise.all([
+    getProductStock(session.organizationId),
     prisma.batch.findMany({
       where: { organizationId: session.organizationId, status: 'ACTIVE' },
       include: {
@@ -138,22 +132,18 @@ export default async function AnalyticsPage() {
         removals: true,
       },
       orderBy: { completedDate: 'desc' },
-      take: 200,
     }),
     prisma.progressLog.findMany({
       where: {
-        createdAt: { gte: sevenDaysAgo },
+        createdAt: range,
         batchStep: { batch: { organizationId: session.organizationId } },
       },
       include: {
         worker: { select: { id: true, name: true } },
         batchStep: {
           select: {
-            name: true,
-            unitLabel: true,
             unitRatio: true,
-            type: true,
-            batch: { select: { id: true, name: true, recipe: { select: { name: true } } } },
+            batch: { select: { name: true, steps: outputSteps } },
           },
         },
       },
@@ -172,10 +162,10 @@ export default async function AnalyticsPage() {
     }),
     prisma.shift.findMany({
       where: {
-        startedAt: { gte: sevenDaysAgo },
+        startedAt: range, status: 'COMPLETED', endedAt: { not: null },
         worker: { organizationId: session.organizationId },
       },
-      include: { worker: { select: { id: true, name: true } } },
+      select: { startedAt: true, endedAt: true },
     }),
   ])
 
@@ -184,9 +174,9 @@ export default async function AnalyticsPage() {
     const produced = getProducedBaseUnits(steps)
     const target = batch.targetQuantity || null
     const remaining = target == null ? null : Math.max(0, target - produced)
-    const outputStep = getOutputStep(steps)
+    const outputStep = getFinishedOutputStep(steps)
     const outputLogs = (outputStep?.progressLogs || []).filter(log => log.createdAt >= sevenDaysAgo)
-    const velocity = outputLogs.reduce((sum, log) => sum + (log.quantity * (outputStep.unitRatio || 1)), 0) / 7
+    const velocity = outputLogs.reduce((sum, log) => sum + (log.quantity * (outputStep?.unitRatio || 1)), 0) / 7
     const daysRemaining = remaining != null && velocity > 0 ? remaining / velocity : null
     const eta = daysRemaining == null ? null : new Date(now.getTime() + daysRemaining * DAY_MS)
     const bottleneck = getBottleneckStep(steps)
@@ -201,6 +191,7 @@ export default async function AnalyticsPage() {
       target,
       remaining,
       pct: target ? Math.round((produced / target) * 100) : null,
+      outputName: outputStep?.name,
       velocity,
       daysRemaining,
       eta,
@@ -242,7 +233,7 @@ export default async function AnalyticsPage() {
   const workerContribution = Array.from(recentLogs.reduce((map, log) => {
     const current = map.get(log.worker.id) || { id: log.worker.id, name: log.worker.name, logs: 0, units: 0, batches: new Set<string>() }
     current.logs += 1
-    current.units += Math.floor(log.quantity * (log.batchStep.unitRatio || 1))
+    current.units += finishedLogUnits(log)
     current.batches.add(log.batchStep.batch.name)
     map.set(log.worker.id, current)
     return map
@@ -259,15 +250,13 @@ export default async function AnalyticsPage() {
   }, new Map<string, { reason: string; quantity: number; count: number }>()).values())
     .sort((a, b) => b.quantity - a.quantity)
 
-  const activeProduced = activeForecasts.reduce((sum, batch) => sum + batch.produced, 0)
-  const activeRemoved = activeBatches.reduce((sum, batch) => sum + batch.removals.reduce((batchSum, removal) => batchSum + removal.quantity, 0), 0)
-  const activeOnHand = Math.max(0, activeProduced - activeRemoved)
-  const totalLoggedUnits = recentLogs.reduce((sum, log) => sum + Math.floor(log.quantity * (log.batchStep.unitRatio || 1)), 0)
-  const laborHours = recentShifts.reduce((sum, shift) => {
-    const end = shift.endedAt || now
-    return sum + Math.max(0, end.getTime() - shift.startedAt.getTime()) / (60 * 60 * 1000)
-  }, 0)
-  const unitsPerLaborHour = laborHours > 0 ? Math.round(totalLoggedUnits / laborHours) : 0
+  const stockByUnit = new Map<string, number>()
+  for (const product of products) {
+    stockByUnit.set(product.baseUnit, (stockByUnit.get(product.baseUnit) || 0) + product.onHand)
+  }
+  const totalFinished = workerContribution.reduce((sum, worker) => sum + worker.units, 0)
+  const laborHours = recentShifts.reduce((sum, shift) => sum + (shift.endedAt!.getTime() - shift.startedAt.getTime()), 0) / 3600000
+  const unitsPerLaborHour = productionRate(totalFinished, laborHours)
 
   const staleBatches = activeForecasts
     .filter(batch => batch.staleDays === null || batch.staleDays >= 2 || (batch.pct != null && batch.pct >= 85))
@@ -306,7 +295,7 @@ export default async function AnalyticsPage() {
           <div>
             <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Admin</p>
             <h1 className="text-xl font-bold tracking-tight text-foreground">Analytics</h1>
-            <p className="text-sm text-muted-foreground">Backfilled from existing batches, logs, shifts, recipe relations, and removals.</p>
+            <p className="text-sm text-muted-foreground">Finished units come from the last counting step. Weekly totals run Monday through Sunday.</p>
           </div>
           <Link href="/history" className="bf-btn bf-btn-secondary bf-btn-sm self-start sm:self-auto">
             Batch History
@@ -314,10 +303,10 @@ export default async function AnalyticsPage() {
         </div>
 
         <div className="mb-5 grid grid-cols-2 gap-2 lg:grid-cols-4">
-          <StatCard label="Active Batches" value={activeBatches.length} detail={`${activeForecasts.filter(batch => batch.velocity > 0).length} with velocity`} />
-          <StatCard label="7d Logged" value={formatNumber(totalLoggedUnits)} detail={`${recentLogs.length} progress logs`} tone="good" />
-          <StatCard label="90d Yield" value={`${completionPct}%`} detail={`${formatNumber(shortTotal)} short · ${formatNumber(overTotal)} over`} tone={completionPct >= 95 ? 'good' : 'warn'} />
-          <StatCard label="Units / Labor Hr" value={unitsPerLaborHour || '—'} detail={`${Math.round(laborHours)} hours tracked`} />
+          <StatCard label="Active Batches" value={activeBatches.length} detail={`${activeForecasts.filter(batch => batch.velocity > 0).length} with recent output`} />
+          <StatCard label="Finished this week" value={formatNumber(totalFinished)} detail={`${recentLogs.length} entries across all steps`} tone="good" />
+          <StatCard label="90d Yield" value={historicalResults.length ? `${completionPct}%` : '—'} detail={`${formatNumber(shortTotal)} short · ${formatNumber(overTotal)} over`} tone={completionPct >= 95 ? 'good' : 'warn'} />
+          <StatCard label="Units / Labor Hr" value={unitsPerLaborHour ?? '—'} detail={`${laborHours.toFixed(1)} completed hours this week`} />
         </div>
 
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
@@ -325,33 +314,33 @@ export default async function AnalyticsPage() {
             <div className="mb-3 flex items-center justify-between gap-3">
               <div>
                 <h2 className="text-sm font-semibold text-foreground">Active Batch Forecast</h2>
-                <p className="text-xs text-muted-foreground">ETA uses the last 7 days of output-step logs.</p>
+                <p className="text-xs text-muted-foreground">Estimates use the last 7 days of finished output.</p>
               </div>
             </div>
             <div className="space-y-3">
               {activeForecasts.length === 0 ? (
-                <p className="py-8 text-center text-sm text-muted-foreground">No active batches.</p>
+                <p className="py-8 text-center text-sm text-muted-foreground">Start a batch to see production forecasts.</p>
               ) : activeForecasts.map(batch => (
                 <Link key={batch.id} href={`/batches/${batch.id}`} className="block rounded-xl border border-border bg-muted/20 p-3 hover:border-foreground/20">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <h3 className="truncate text-sm font-semibold text-foreground">{batch.name}</h3>
-                      <p className="text-xs text-muted-foreground">{batch.recipe} · bottleneck: {batch.bottleneck}</p>
+                      <p className="text-xs text-muted-foreground">{batch.recipe} · Bottleneck: {batch.bottleneck}</p>
                     </div>
                     <div className="text-right">
-                      <p className="text-sm font-bold tabular-nums text-foreground">{batch.pct == null ? 'Open' : `${batch.pct}%`}</p>
-                      <p className="text-[10px] text-muted-foreground">{formatDate(batch.eta)}</p>
+                      <p className="text-sm font-bold tabular-nums text-foreground">{batch.pct == null ? 'Open' : `${batch.pct}% finished`}</p>
+                      <p className="text-xs text-muted-foreground">{!batch.outputName ? 'No counting step' : batch.remaining === 0 ? 'Target reached' : !batch.velocity ? 'No recent finished units' : formatDate(batch.eta, session.timezone)}</p>
                     </div>
                   </div>
                   <div className="mt-3 h-2 rounded-full bg-muted overflow-hidden">
                     <div className="h-full rounded-full bg-emerald-500" style={{ width: `${Math.min(batch.pct || 0, 100)}%` }} />
                   </div>
-                  <div className="mt-2 grid grid-cols-3 gap-2 text-[10px]">
-                    <div><span className="text-muted-foreground">Produced</span><p className="font-semibold tabular-nums text-foreground">{formatNumber(batch.produced)}</p></div>
+                  <div className="mt-2 grid grid-cols-3 gap-2 text-xs">
+                    <div><span className="text-muted-foreground">Finished</span><p className="font-semibold tabular-nums text-foreground">{formatNumber(batch.produced)}</p></div>
                     <div><span className="text-muted-foreground">Remaining</span><p className="font-semibold tabular-nums text-foreground">{batch.remaining == null ? 'Open' : formatNumber(batch.remaining)}</p></div>
                     <div><span className="text-muted-foreground">Pace</span><p className="font-semibold tabular-nums text-foreground">{formatNumber(batch.velocity)}/day</p></div>
                   </div>
-                  <p className="mt-2 text-[10px] text-muted-foreground">{formatDays(batch.daysRemaining)}</p>
+                  <p className="mt-2 text-xs text-muted-foreground">{batch.outputName && `Final count: ${batch.outputName} · `}{batch.remaining === 0 ? 'Target reached' : formatDays(batch.daysRemaining)}</p>
                 </Link>
               ))}
             </div>
@@ -367,9 +356,9 @@ export default async function AnalyticsPage() {
                 <Link key={batch.id} href={`/batches/${batch.id}`} className="block rounded-lg bg-muted/35 px-3 py-2">
                   <div className="flex items-center justify-between gap-2">
                     <p className="truncate text-xs font-semibold text-foreground">{batch.name}</p>
-                    <span className="text-[10px] font-semibold tabular-nums text-amber-600 dark:text-amber-400">{batch.pct ?? 0}%</span>
+                    <span className="text-xs font-semibold tabular-nums text-amber-600 dark:text-amber-400">{batch.pct == null ? 'Open' : `${batch.pct}% finished`}</span>
                   </div>
-                  <p className="text-[10px] text-muted-foreground">
+                  <p className="text-xs text-muted-foreground">
                     {batch.staleDays === null ? 'No logged movement' : `${batch.staleDays}d since movement`}
                   </p>
                 </Link>
@@ -379,7 +368,7 @@ export default async function AnalyticsPage() {
 
           <section className="rounded-xl border border-border bg-card p-4">
             <h2 className="text-sm font-semibold text-foreground">Worker Contribution</h2>
-            <p className="text-xs text-muted-foreground">Last 7 days, converted to base units.</p>
+            <p className="text-xs text-muted-foreground">This week, all entries and finished units.</p>
             <div className="mt-3 space-y-2">
               {workerContribution.length === 0 ? (
                 <p className="py-8 text-center text-sm text-muted-foreground">No logs this week.</p>
@@ -387,9 +376,9 @@ export default async function AnalyticsPage() {
                 <div key={worker.id} className="rounded-lg bg-muted/35 px-3 py-2">
                   <div className="flex items-center justify-between">
                     <p className="text-xs font-semibold text-foreground">{worker.name}</p>
-                    <p className="text-xs font-bold tabular-nums text-emerald-600 dark:text-emerald-400">{formatNumber(worker.units)}</p>
+                    <p className="text-xs font-bold tabular-nums text-emerald-600 dark:text-emerald-400">{formatNumber(worker.units)} finished</p>
                   </div>
-                  <p className="text-[10px] text-muted-foreground">{worker.logs} logs · {worker.batches.slice(0, 2).join(', ')}</p>
+                  <p className="text-xs text-muted-foreground">{worker.logs} entries · {worker.batches.slice(0, 2).join(', ')}</p>
                 </div>
               ))}
             </div>
@@ -408,7 +397,7 @@ export default async function AnalyticsPage() {
                     <div className="flex items-start justify-between gap-3">
                       <div>
                         <p className="text-xs font-semibold text-foreground">{recipe.recipe}</p>
-                        <p className="text-[10px] text-muted-foreground">{recipe.batches} batches · {formatNumber(recipe.short)} short · {formatNumber(recipe.over)} over</p>
+                        <p className="text-xs text-muted-foreground">{recipe.batches} batches · {formatNumber(recipe.short)} short · {formatNumber(recipe.over)} over</p>
                       </div>
                       <p className="text-sm font-bold tabular-nums text-foreground">{pct}%</p>
                     </div>
@@ -423,14 +412,17 @@ export default async function AnalyticsPage() {
 
           <section className="rounded-xl border border-border bg-card p-4">
             <h2 className="text-sm font-semibold text-foreground">Outbound / On Hand</h2>
-            <p className="text-xs text-muted-foreground">Removal ledger and active inventory.</p>
+            <p className="text-xs text-muted-foreground">All batches, including removals and physical count adjustments.</p>
             <div className="mt-3 grid grid-cols-2 gap-2">
               <div className="rounded-lg bg-muted/35 px-3 py-2">
-                <p className="text-[10px] text-muted-foreground">Active on hand</p>
-                <p className="text-lg font-bold tabular-nums text-foreground">{formatNumber(activeOnHand)}</p>
+                <p className="text-xs text-muted-foreground"><Link href="/stock" className="underline">Finished stock</Link></p>
+                {stockByUnit.size === 0 && <p className="text-sm">No batches recorded</p>}
+                {[...stockByUnit].map(([unit, quantity]) => (
+                  <p key={unit} className="text-lg font-bold tabular-nums text-foreground">{formatNumber(quantity)} {unit}</p>
+                ))}
               </div>
               <div className="rounded-lg bg-muted/35 px-3 py-2">
-                <p className="text-[10px] text-muted-foreground">30d removed</p>
+                <p className="text-xs text-muted-foreground">30d removed</p>
                 <p className="text-lg font-bold tabular-nums text-foreground">{formatNumber(recentRemovals.reduce((sum, r) => sum + r.quantity, 0))}</p>
               </div>
             </div>
@@ -456,7 +448,7 @@ export default async function AnalyticsPage() {
                   <div key={`${material.name}-${material.unit}`} className="rounded-lg bg-muted/35 px-3 py-2">
                     <p className="text-xs font-semibold text-foreground">{material.name}</p>
                     <p className="text-lg font-bold tabular-nums text-foreground">{formatNumber(material.quantity)} <span className="text-xs font-medium text-muted-foreground">{material.unit}</span></p>
-                    <p className="truncate text-[10px] text-muted-foreground">{material.batches.slice(0, 3).join(', ')}</p>
+                    <p className="truncate text-xs text-muted-foreground">{material.batches.slice(0, 3).join(', ')}</p>
                   </div>
                 ))}
               </div>

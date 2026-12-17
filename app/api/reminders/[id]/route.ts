@@ -1,3 +1,4 @@
+import { withOperationalLock } from '@/lib/operationalLock'
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { requireOwner } from '@/lib/auth'
@@ -31,19 +32,21 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
 
     const workerId = String(body.workerId || '')
     const enabled = Boolean(body.enabled)
-    const worker = await prisma.worker.findFirst({
-      where: { id: workerId, organizationId: session.user.organizationId },
-      select: { id: true },
-    })
-    if (!worker) return NextResponse.json({ error: 'Employee not found' }, { status: 404 })
+    return await withOperationalLock(session.user.organizationId, async tx => {
+      const worker = await tx.worker.findFirst({
+        where: { id: workerId, archivedAt: null, organizationId: session.user.organizationId },
+        select: { id: true },
+      })
+      if (!worker) return NextResponse.json({ error: 'Employee not found' }, { status: 404 })
 
-    const assignment = await prisma.workerReminder.upsert({
-      where: { reminderId_workerId: { reminderId: id, workerId } },
-      create: { reminderId: id, workerId, enabled, lastSentAt: null },
-      update: { enabled, ...(enabled ? { lastSentAt: null } : {}) },
-      select: { workerId: true, enabled: true },
+      const assignment = await tx.workerReminder.upsert({
+        where: { reminderId_workerId: { reminderId: id, workerId } },
+        create: { reminderId: id, workerId, enabled, lastSentAt: null },
+        update: { enabled, ...(enabled ? { lastSentAt: null } : {}) },
+        select: { workerId: true, enabled: true },
+      })
+      return NextResponse.json({ assignment })
     })
-    return NextResponse.json({ assignment })
   } catch {
     return NextResponse.json({ error: 'Unable to update reminder' }, { status: 500 })
   }

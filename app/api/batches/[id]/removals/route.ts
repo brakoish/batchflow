@@ -1,7 +1,7 @@
 import { getProducedBaseUnits } from '@/lib/inventory'
 import { withOperationalLock } from '@/lib/operationalLock'
 import { NextRequest, NextResponse } from 'next/server'
-import { prisma } from '@/lib/prisma'
+import { productBalance } from '@/lib/stock'
 import { requireSupervisorOrOwner } from '@/lib/auth'
 
 async function getActivityWorkerId(session: Awaited<ReturnType<typeof requireSupervisorOrOwner>>, prisma: import('@prisma/client').Prisma.TransactionClient) {
@@ -11,6 +11,7 @@ async function getActivityWorkerId(session: Awaited<ReturnType<typeof requireSup
     where: {
       organizationId: session.user.organizationId,
       role: { in: ['OWNER', 'SUPERVISOR'] },
+      archivedAt: null,
     },
     select: { id: true },
   })
@@ -52,7 +53,8 @@ export async function POST(
 
     const produced = getProducedBaseUnits(batch.steps)
     const removed = batch.removals.reduce((sum, removal) => sum + removal.quantity, 0)
-    const available = Math.max(0, produced - removed)
+    const balance = await productBalance(prisma, session.user.organizationId, batch.recipeId, batch.productId)
+    const available = Math.max(0, Math.min(produced - removed, balance))
 
     if (quantity > available) {
       return NextResponse.json(

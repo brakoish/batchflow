@@ -9,25 +9,18 @@ import AppShell from '@/app/components/AppShell'
 import { usePullToRefresh } from '@/app/components/usePullToRefresh'
 import { ClockIcon, CubeIcon, FireIcon, ChartBarIcon } from '@heroicons/react/24/solid'
 import { formatDuration } from '@/lib/format'
-import { formatTimeInTz, formatDateInTz, localDateKey } from '@/lib/timezone'
+import { formatTimeInTz, formatDateInTz } from '@/lib/timezone'
 import { haptic } from '@/lib/haptic'
 import type { Session } from '@/lib/session'
 type Shift = { id: string; startedAt: string; endedAt: string | null; hours: number }
-type BatchActivity = { batchName: string; units: number }
-type Stats = {
-  totalUnits: number
-  totalShifts: number
-  totalHours: number
-  unitsPerHour: number
-  streak: number
-}
+import { fetchWorkerStats, type WorkerStats } from '@/lib/workerStats'
 
 export default function MyDayClient({ session }: { session: Session }) {
   const [activeShift, setActiveShift] = useState<Shift | null>(null)
   const [todayShifts, setTodayShifts] = useState<Shift[]>([])
-  const [todayUnits, setTodayUnits] = useState(0)
-  const [todayBatches, setTodayBatches] = useState<BatchActivity[]>([])
-  const [weekStats, setWeekStats] = useState<Stats | null>(null)
+  const [weekStats, setWeekStats] = useState<WorkerStats | null>(null)
+  const [statsError, setStatsError] = useState(false)
+  const todayBatches = weekStats?.todayBatches || []
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [clockingIn, setClockingIn] = useState(false)
@@ -36,7 +29,7 @@ export default function MyDayClient({ session }: { session: Session }) {
   const [dataError, setDataError] = useState('')
   const [now, setNow] = useState(Date.now())
   const [error, setError] = useState('')
-  const [timezone, setTimezone] = useState('America/New_York')
+  const timezone = session.timezone
 
   const changeLanguage = async (preferredLanguage: string) => {
     if (languageSaving) return
@@ -59,63 +52,22 @@ export default function MyDayClient({ session }: { session: Session }) {
   }, [])
 
   const fetchData = async () => {
+    fetchWorkerStats().then(stats => {
+      setWeekStats(stats)
+      setStatsError(false)
+    }).catch(() => { setWeekStats(null); setStatsError(true) })
+
     try {
-      // Fetch today's activity
-      const actRes = await fetch('/api/workers/activity', { cache: "no-store" })
-      if (!actRes.ok) throw new Error('Activity unavailable')
-      if (actRes.ok) {
-        const actData = await actRes.json()
-        if (actData.workers) {
-          const me = actData.workers.find((w: any) => w.id === (session.workerId || session.id))
-          if (me) {
-            setTodayUnits(me.todayUnits || 0)
-            // Extract batch activities from progress logs
-            const batchMap = new Map<string, number>()
-            // We'll need to fetch full activity details separately
-          }
-        }
-      }
-
-      // Fetch current shift
-      const shiftRes = await fetch('/api/shifts', { cache: "no-store" })
-      if (!shiftRes.ok) throw new Error('Shift status unavailable')
-      let responseTimezone = timezone
-      if (shiftRes.ok) {
-        const shiftData = await shiftRes.json()
-        setActiveShift(shiftData.activeShift || null)
-        responseTimezone = shiftData.timezone || 'America/New_York'
-        setTimezone(responseTimezone)
-        setTodayShifts((shiftData.todayShifts || []).filter((s: Shift) => s.endedAt).map((s: Shift) => ({ ...s, hours: (new Date(s.endedAt!).getTime() - new Date(s.startedAt).getTime()) / 3600000 })))
-      }
-
-      // Fetch worker stats (this gives us week data)
-      const statsRes = await fetch('/api/workers/stats', { cache: "no-store" })
-      if (!statsRes.ok) throw new Error('Statistics unavailable')
-      if (statsRes.ok) {
-        const statsData = await statsRes.json()
-        setWeekStats(statsData.stats || null)
-
-        // Extract today's batches from recent logs
-        if (statsData.stats?.recentLogs) {
-          const batchMap = new Map<string, number>()
-          const today = localDateKey(new Date(), responseTimezone)
-
-          statsData.stats.recentLogs.forEach((log: any) => {
-            const logDate = localDateKey(log.createdAt, responseTimezone)
-            if (logDate === today && log.batchStep?.batch?.name) {
-              const name = log.batchStep.batch.name
-              batchMap.set(name, (batchMap.get(name) || 0) + log.quantity)
-            }
-          })
-
-          setTodayBatches(
-            Array.from(batchMap.entries()).map(([batchName, units]) => ({ batchName, units }))
-          )
-        }
-      }
+      const res = await fetch('/api/shifts', { cache: 'no-store' })
+      if (!res.ok) throw new Error()
+      const data = await res.json()
+      setActiveShift(data.activeShift || null)
+      setTodayShifts(data.todayShifts.filter((s: Shift) => s.endedAt).map((s: Shift) => ({
+        ...s, hours: (new Date(s.endedAt!).getTime() - new Date(s.startedAt).getTime()) / 3600000,
+      })))
       setDataError('')
-    } catch (err) {
-      setDataError('My Day data is unavailable or out of date. Retry to load current shift and totals.')
+    } catch {
+      setDataError('Shift status unavailable. Check your connection.')
     } finally {
       setLoading(false)
       setRefreshing(false)
@@ -132,6 +84,7 @@ export default function MyDayClient({ session }: { session: Session }) {
   const handleClockIn = async () => {
     if (clockingIn || dataError) return
     haptic('medium')
+    setError('')
     setClockingIn(true)
     try {
       const res = await fetch('/api/shifts', { method: 'POST' })
@@ -161,14 +114,15 @@ export default function MyDayClient({ session }: { session: Session }) {
 
         {error && <p role="alert" className="text-destructive">{error}</p>}
         {/* Greeting */}
-        <div className="mb-8">
-          <h1 className="text-3xl font-bold text-foreground">Hey {(session.name || '').split(' ')[0]}!</h1>
+        <div className="mb-4">
+          <h1 className="text-2xl font-bold text-foreground">Hey {(session.name || '').split(' ')[0]}!</h1>
           <p className="text-muted-foreground mt-1">
             {formatDateInTz(new Date(), timezone)}
           </p>
-          {session.workerId && <label className="mt-4 block max-w-xs text-xs font-semibold uppercase tracking-wider text-muted-foreground">{translateUi('Preferred language', session.preferredLanguage)}<select value={session.preferredLanguage} disabled={languageSaving} onChange={(e) => changeLanguage(e.target.value)} className="mt-1 min-h-[46px] w-full rounded-xl border border-input bg-card px-3 text-base font-normal normal-case text-foreground"><option value="en">{translateUi('English', session.preferredLanguage)}</option><option value="zh-CN">简体中文 (Simplified Chinese)</option></select></label>}
         </div>
 
+        <Link href="/workers/me/timesheet" className="bf-btn bf-btn-secondary mb-4">{translateUi('My timesheet', session.preferredLanguage)}</Link>
+        {statsError && <p role="alert" className="mb-4">Production totals unavailable. <button className="bf-btn bf-btn-secondary" onClick={fetchData}>Retry totals</button></p>}
         {dataError ? <div role="alert">{dataError} <button className="bf-btn bf-btn-secondary" onClick={fetchData}>Retry My Day</button></div> : loading ? (
           <div className="flex justify-center py-12">
             <div className="w-8 h-8 border-2 border-muted-foreground border-t-foreground rounded-full animate-spin" />
@@ -191,9 +145,10 @@ export default function MyDayClient({ session }: { session: Session }) {
                 )}
               </div>
               {activeShift ? (
-                <p className="text-sm text-muted-foreground">
-                  Started at {formatTimeInTz(activeShift.startedAt, timezone)}
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-sm text-muted-foreground">Started at {formatTimeInTz(activeShift.startedAt, timezone)}</p>
+                  <Link href="/shift" className="bf-btn bf-btn-secondary">View shift</Link>
+                </div>
               ) : (
                 <div className="space-y-3">
                   <p className="text-sm text-muted-foreground">
@@ -216,9 +171,9 @@ export default function MyDayClient({ session }: { session: Session }) {
               <div className="bg-card border border-border rounded-xl p-5">
                 <div className="flex items-center gap-2 mb-2">
                   <CubeIcon className="w-5 h-5 text-primary" />
-                  <span className="text-xs font-medium text-muted-foreground uppercase">{translateUi('Units Today', session.preferredLanguage)}</span>
+                  <span className="text-xs font-medium text-muted-foreground uppercase">{translateUi('Finished today', session.preferredLanguage)}</span>
                 </div>
-                <p className="text-3xl font-bold text-foreground tabular-nums">{todayUnits}</p>
+                <p className="text-3xl font-bold text-foreground tabular-nums">{weekStats?.todayUnits ?? '—'}</p>
               </div>
 
               {/* Today's Hours */}
@@ -242,7 +197,7 @@ export default function MyDayClient({ session }: { session: Session }) {
                     <div key={idx} className="flex items-center justify-between">
                       <span className="text-sm text-foreground">{batch.batchName}</span>
                       <span className="text-sm font-semibold text-muted-foreground tabular-nums">
-                        {batch.units} units
+                        {batch.logs} {batch.logs === 1 ? 'entry' : 'entries'} · {batch.units} finished
                       </span>
                     </div>
                   ))}
@@ -255,18 +210,13 @@ export default function MyDayClient({ session }: { session: Session }) {
               <div className="bg-card border border-border rounded-xl p-5">
                 <div className="flex items-center justify-between mb-4">
                   <h3 className="text-base font-semibold text-foreground">{translateUi('This Week', session.preferredLanguage)}</h3>
-                  <Link
-                    href="/workers/me/timesheet"
-                    className="text-xs font-medium text-emerald-600 dark:text-emerald-400 hover:underline min-h-[44px] flex items-center"
-                  >
-                    {translateUi('Timesheet →', session.preferredLanguage)}
-                  </Link>
+                  <span className="text-sm text-muted-foreground">Completed shifts</span>
                 </div>
                 <div className="grid grid-cols-2 gap-4">
                   <div>
                     <div className="flex items-center gap-2 mb-1">
                       <CubeIcon className="w-4 h-4 text-muted-foreground" />
-                      <span className="text-xs text-muted-foreground">{translateUi('Total Units', session.preferredLanguage)}</span>
+                      <span className="text-xs text-muted-foreground">{translateUi('Finished units', session.preferredLanguage)}</span>
                     </div>
                     <p className="text-2xl font-bold text-foreground tabular-nums">{weekStats.totalUnits}</p>
                   </div>
@@ -275,7 +225,7 @@ export default function MyDayClient({ session }: { session: Session }) {
                       <ChartBarIcon className="w-4 h-4 text-muted-foreground" />
                       <span className="text-xs text-muted-foreground">{translateUi('Units/Hour', session.preferredLanguage)}</span>
                     </div>
-                    <p className="text-2xl font-bold text-foreground tabular-nums">{weekStats.unitsPerHour}</p>
+                    <p className="text-2xl font-bold text-foreground tabular-nums">{weekStats.unitsPerHour ?? '—'}</p>
                   </div>
                   <div>
                     <div className="flex items-center gap-2 mb-1">
@@ -289,24 +239,25 @@ export default function MyDayClient({ session }: { session: Session }) {
                   <div>
                     <div className="flex items-center gap-2 mb-1">
                       <FireIcon className="w-4 h-4 text-success" />
-                      <span className="text-xs text-muted-foreground">{translateUi('Day Streak', session.preferredLanguage)}</span>
+                      <span className="text-xs text-muted-foreground">{translateUi('Active days', session.preferredLanguage)}</span>
                     </div>
-                    <p className="text-2xl font-bold text-success tabular-nums">{weekStats.streak}</p>
+                    <p className="text-2xl font-bold text-success tabular-nums">{weekStats.activeDays}</p>
                   </div>
                 </div>
               </div>
             )}
 
             {/* Empty State */}
-            {!loading && todayUnits === 0 && todayBatches.length === 0 && (
+            {!loading && weekStats && weekStats.todayUnits === 0 && todayBatches.length === 0 && (
               <div className="text-center py-12">
                 <CubeIcon className="w-12 h-12 text-muted-foreground mx-auto mb-3 opacity-50" />
                 <p className="text-muted-foreground">{translateUi('No activity logged today yet', session.preferredLanguage)}</p>
-                <p className="text-sm text-muted-foreground mt-1">{translateUi('Start working on batches to see your stats', session.preferredLanguage)}</p>
+                <p className="text-sm text-muted-foreground mt-1"><Link className="bf-btn bf-btn-secondary mt-3" href="/batches">View batches</Link></p>
               </div>
             )}
           </div>
         )}
+        {session.workerId && <label className="mt-4 block max-w-xs text-xs font-semibold uppercase tracking-wider text-muted-foreground">{translateUi('Preferred language', session.preferredLanguage)}<select value={session.preferredLanguage} disabled={languageSaving} onChange={(e) => changeLanguage(e.target.value)} className="mt-1 min-h-[46px] w-full rounded-xl border border-input bg-card px-3 text-base font-normal normal-case text-foreground"><option value="en">{translateUi('English', session.preferredLanguage)}</option><option value="zh-CN">简体中文 (Simplified Chinese)</option></select></label>}
       </main>
     </AppShell>
   )

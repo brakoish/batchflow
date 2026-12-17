@@ -1,8 +1,7 @@
 import { withOperationalLock } from '@/lib/operationalLock'
 import { NextRequest, NextResponse } from 'next/server'
-import { prisma } from '@/lib/prisma'
 import { requireSupervisorOrOwner } from '@/lib/auth'
-import { getProducedBaseUnits, getRemovedQuantity } from '@/lib/inventory'
+import { productBalance } from '@/lib/stock'
 
 export async function POST(request: NextRequest) {
   try {
@@ -32,34 +31,9 @@ export async function POST(request: NextRequest) {
       if (!product) return NextResponse.json({ error: 'Stock item not found' }, { status: 404 })
     }
 
-    const [batches, adjustments] = await Promise.all([
-      prisma.batch.findMany({
-        where: {
-          organizationId: session.user.organizationId,
-          recipeId,
-          productId: productId || null,
-        },
-        select: {
-          steps: { select: { name: true, order: true, type: true, completedQuantity: true, unitRatio: true } },
-          removals: { select: { quantity: true } },
-        },
-      }),
-      prisma.stockAdjustment.findMany({
-        where: {
-          organizationId: session.user.organizationId,
-          recipeId,
-          productId: productId || null,
-        },
-        select: { quantityDelta: true },
-      }),
-    ])
-
-    const recordedQuantity = batches.reduce((sum, batch) => (
-      sum + Math.max(0, getProducedBaseUnits(batch.steps) - getRemovedQuantity(batch.removals))
-    ), 0)
-    const adjustmentTotal = adjustments.reduce((sum, adjustment) => sum + adjustment.quantityDelta, 0)
-    const previousQuantity = Math.max(0, recordedQuantity + adjustmentTotal)
-    const quantityDelta = countedQuantity - previousQuantity
+    const balance = await productBalance(prisma, session.user.organizationId, recipeId, productId)
+    const previousQuantity = Math.max(0, balance)
+    const quantityDelta = countedQuantity - balance
 
     const adjustment = await prisma.stockAdjustment.create({
       data: {

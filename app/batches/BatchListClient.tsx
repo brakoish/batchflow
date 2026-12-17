@@ -7,6 +7,7 @@ import { batchCardHeading } from '@/lib/batchCardHeading'
 
 import { translateUi } from '@/lib/uiLocale'
 import { useState, useEffect } from 'react'
+import { localDateKey } from '@/lib/timezone'
 import Link from 'next/link'
 import { usePullToRefresh } from '@/app/components/usePullToRefresh'
 import AppShell from '@/app/components/AppShell'
@@ -216,7 +217,7 @@ export default function BatchListClient({
             <span className="min-h-[44px] rounded-lg bg-card px-3 py-2.5 text-center text-sm font-semibold text-foreground shadow-sm">{translateUi('In Progress', session.preferredLanguage)}</span>
             <Link href="/stock" className="min-h-[44px] rounded-lg px-3 py-2.5 text-center text-sm font-semibold text-muted-foreground">{translateUi('Current Stock', session.preferredLanguage)}</Link>
           </div>
-          <div className="flex items-start justify-between gap-3">
+          <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <h1 className="text-2xl font-bold text-foreground">{isWorker ? 'Ready Now' : 'Your Batches'}</h1>
               <p className="text-muted-foreground mt-1">
@@ -322,8 +323,7 @@ export default function BatchListClient({
             } else if (sortBy === 'newest') {
               filteredBatches.sort((a, b) => new Date(b.createdAt || b.startDate || 0).getTime() - new Date(a.createdAt || a.startDate || 0).getTime())
             } else if (sortBy === 'dueDate') {
-              const today = new Date()
-              today.setHours(0, 0, 0, 0)
+              const today = new Date(localDateKey(new Date(), session.timezone) + 'T00:00:00')
               filteredBatches.sort((a, b) => {
                 const aDate = a.dueDate ? new Date(a.dueDate.split('T')[0] + 'T00:00:00') : null
                 const bDate = b.dueDate ? new Date(b.dueDate.split('T')[0] + 'T00:00:00') : null
@@ -355,6 +355,10 @@ export default function BatchListClient({
               })
             }
 
+            if (batches.length === 0) {
+              if (fetchError) return null
+              return <EmptyState icon="inbox" title="No active batches" description={isWorker ? 'Ask your supervisor which batch to work on next.' : 'Select New Batch to start production.'} />
+            }
             if (filteredBatches.length === 0) {
               return <div><EmptyState icon="inbox" title="No matching batches" description="Try All Work or clear your filters." /><button className="bf-btn bf-btn-secondary" onClick={() => { setSearchQuery(''); setBrandFilter('all'); setPriorityFilter(false); setWorkFilter('all') }}>Clear all filters · All Work</button><button className="bf-btn bf-btn-secondary" onClick={() => { setSearchQuery(''); setBrandFilter('all'); setPriorityFilter(false); setWorkFilter('unassigned') }}>View unassigned</button></div>
             }
@@ -393,8 +397,7 @@ export default function BatchListClient({
               if (isWorker) {
                 const dueLabel = batch.dueDate ? (() => {
                   const due = new Date(batch.dueDate.split('T')[0] + 'T00:00:00')
-                  const today = new Date()
-                  today.setHours(0, 0, 0, 0)
+                  const today = new Date(localDateKey(new Date(), session.timezone) + 'T00:00:00')
                   const days = Math.round((due.getTime() - today.getTime()) / 86400000)
                   if (days < 0) return `${Math.abs(days)}d overdue`
                   if (days === 0) return 'Due today'
@@ -406,6 +409,7 @@ export default function BatchListClient({
                   <Link
                     key={batch.id}
                     href={`/batches/${batch.id}`}
+                    aria-label={`Open ${heading.title} — ${heading.subtitle}`}
                     className={`batch-run-card group block rounded-2xl border bg-card p-4 transition-colors active:bg-muted/35 ${
                       isUrgent ? 'border-l-4 border-l-red-500 border-y-border border-r-border' : 'border-border'
                     }`}
@@ -448,6 +452,7 @@ export default function BatchListClient({
                 <Link
                   key={batch.id}
                   href={`/batches/${batch.id}`}
+                  aria-label={`Open ${heading.title} — ${heading.subtitle}`}
                   className={`batch-run-card group block rounded-xl border bg-card p-4 transition-colors duration-150 hover:border-foreground/20 hover:bg-muted/20 active:bg-muted/35 ${
                     isUrgent ? 'border-l-4 border-l-red-500 border-t border-r border-b border-border' : 'border-border'
                   }`}
@@ -459,8 +464,7 @@ export default function BatchListClient({
                       <p className="break-words text-sm text-muted-foreground">{heading.subtitle}</p>
                       {batch.dueDate && (() => {
                         const due = new Date(batch.dueDate.split('T')[0] + 'T00:00:00')
-                        const now = new Date()
-                        now.setHours(0, 0, 0, 0)
+                        const now = new Date(localDateKey(new Date(), session.timezone) + 'T00:00:00')
                         const daysLeft = Math.round((due.getTime() - now.getTime()) / (1000 * 60 * 60 * 24))
                         const isOverdue = batch.status === 'ACTIVE' && daysLeft < 0
                         const isSoon = batch.status === 'ACTIVE' && daysLeft >= 0 && daysLeft <= 2

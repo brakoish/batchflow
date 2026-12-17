@@ -118,7 +118,7 @@ export default function LandingPage() {
         </svg>
         <h1 className="text-2xl font-semibold text-foreground">BatchFlow</h1>
         <p className="text-sm text-muted-foreground mt-2">
-          Production tracking for your team
+          Choose your organization, then enter your four-digit PIN.
         </p>
       </div>
 
@@ -193,23 +193,6 @@ export default function LandingPage() {
             </p>
           </div>
         )}
-
-        {/* Direct slug hint */}
-        {!focused && !query && (
-          <p className="text-xs text-muted-foreground/60 text-center mt-3">
-            Or go directly to <span className="font-mono">batchflow.app/o/your-org</span>
-          </p>
-        )}
-      </div>
-
-      {/* Footer Links */}
-      <div className="mt-12 text-center space-y-3">
-        <a href="/login" className="text-sm text-muted-foreground hover:text-foreground transition-colors block">
-          Owner? Sign in with email
-        </a>
-        <a href="/org/new" className="text-sm text-muted-foreground hover:text-foreground transition-colors block">
-          Create a new organization
-        </a>
       </div>
     </div>
   )

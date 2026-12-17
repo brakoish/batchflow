@@ -1,3 +1,4 @@
+import { withOperationalLock } from '@/lib/operationalLock'
 import { summarizeBatchAssignments } from '@/lib/batchAssignmentSummary'
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
@@ -172,18 +173,6 @@ export async function POST(request: NextRequest) {
     if (workerIds !== undefined && !Array.isArray(workerIds)) {
       return NextResponse.json({ error: 'Invalid worker assignments' }, { status: 400 })
     }
-    if (uniqueWorkerIds.length) {
-      const validWorkers = await prisma.worker.count({
-        where: {
-          id: { in: uniqueWorkerIds },
-          organizationId: session.user.organizationId,
-          role: { in: ['WORKER', 'SUPERVISOR'] },
-        },
-      })
-      if (validWorkers !== uniqueWorkerIds.length) {
-        return NextResponse.json({ error: 'One or more workers are invalid' }, { status: 400 })
-      }
-    }
     if (leadWorkerId && !uniqueWorkerIds.includes(String(leadWorkerId))) {
       return NextResponse.json({ error: 'Team lead must be assigned to this batch' }, { status: 400 })
     }
@@ -243,46 +232,61 @@ export async function POST(request: NextRequest) {
           })
         })
 
-    const batch = await prisma.batch.create({
-      data: {
-        recipeId,
-        productId: selectedProductId,
-        variationId: selectedVariation?.id || null,
-        name,
-        targetQuantity: targetQuantity ?? null,
-        baseUnit: recipe.baseUnit,
-        priority: priority || 'NORMAL',
-        organizationId: session.user.organizationId,
-        leadWorkerId: leadWorkerId ? String(leadWorkerId) : null,
-        startDate: startDate ? new Date(startDate) : new Date(),
-        dueDate: dueDate ? new Date(dueDate) : undefined,
-        metrcBatchId: metrcBatchId || undefined,
-        lotNumber: lotNumber || undefined,
-        strain: selectedVariation?.name || strain || undefined,
-        packageTag: packageTag || undefined,
-        notes: notes ? String(notes).slice(0, 2000) : undefined,
-        materialName: tracksMaterial ? cleanMaterialName : undefined,
-        materialUnit: tracksMaterial ? cleanMaterialUnit : undefined,
-        materialRatio: tracksMaterial ? 1 / perBaseUnitInLedgerUnit! : undefined,
-        materialEvents: tracksMaterial && issuedQuantity
-          ? { create: { workerId: session.user.workerId || null, actorName: session.user.name || session.user.role, type: 'ISSUE', quantity: issuedQuantity } }
-          : undefined,
-        assignments: uniqueWorkerIds.length
-          ? { create: uniqueWorkerIds.map((workerId) => ({ workerId })) }
-          : undefined,
-        steps: {
-          create: batchSteps,
+    return await withOperationalLock(session.user.organizationId, async tx => {
+      if (uniqueWorkerIds.length) {
+        const validWorkers = await tx.worker.count({
+          where: {
+            id: { in: uniqueWorkerIds },
+            archivedAt: null,
+            organizationId: session.user.organizationId,
+            role: { in: ['WORKER', 'SUPERVISOR'] },
+          },
+        })
+        if (validWorkers !== uniqueWorkerIds.length) {
+          return NextResponse.json({ error: 'One or more workers are invalid' }, { status: 400 })
+        }
+      }
+      const batch = await tx.batch.create({
+        data: {
+          recipeId,
+          productId: selectedProductId,
+          variationId: selectedVariation?.id || null,
+          name,
+          targetQuantity: targetQuantity ?? null,
+          baseUnit: recipe.baseUnit,
+          priority: priority || 'NORMAL',
+          organizationId: session.user.organizationId,
+          leadWorkerId: leadWorkerId ? String(leadWorkerId) : null,
+          startDate: startDate ? new Date(startDate) : new Date(),
+          dueDate: dueDate ? new Date(dueDate) : undefined,
+          metrcBatchId: metrcBatchId || undefined,
+          lotNumber: lotNumber || undefined,
+          strain: selectedVariation?.name || strain || undefined,
+          packageTag: packageTag || undefined,
+          notes: notes ? String(notes).slice(0, 2000) : undefined,
+          materialName: tracksMaterial ? cleanMaterialName : undefined,
+          materialUnit: tracksMaterial ? cleanMaterialUnit : undefined,
+          materialRatio: tracksMaterial ? 1 / perBaseUnitInLedgerUnit! : undefined,
+          materialEvents: tracksMaterial && issuedQuantity
+            ? { create: { workerId: session.user.workerId || null, actorName: session.user.name || session.user.role, type: 'ISSUE', quantity: issuedQuantity } }
+            : undefined,
+          assignments: uniqueWorkerIds.length
+            ? { create: uniqueWorkerIds.map((workerId) => ({ workerId })) }
+            : undefined,
+          steps: {
+            create: batchSteps,
+          },
         },
-      },
-      include: {
-        recipe: true,
-        product: true,
-        leadWorker: { select: { id: true, name: true } },
-        steps: { orderBy: { order: 'asc' } },
-      },
-    })
+        include: {
+          recipe: true,
+          product: true,
+          leadWorker: { select: { id: true, name: true } },
+          steps: { orderBy: { order: 'asc' } },
+        },
+      })
 
-    return NextResponse.json({ batch })
+      return NextResponse.json({ batch })
+    })
   } catch (error) {
     console.error('Create batch error:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })

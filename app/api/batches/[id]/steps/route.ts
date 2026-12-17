@@ -12,6 +12,7 @@ async function getActivityWorkerId(session: Awaited<ReturnType<typeof requireSup
     where: {
       organizationId: session.user.organizationId,
       role: { in: ['OWNER', 'SUPERVISOR'] },
+      archivedAt: null,
     },
     select: { id: true },
   })

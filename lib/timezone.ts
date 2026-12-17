@@ -111,3 +111,17 @@ export function fromDateTimeLocalString(dateTimeLocal: string, timezone: string)
 export function localDateKey(date: string | Date, timezone: string): string {
   return toDateTimeLocalString(date, timezone).slice(0, 10)
 }
+
+// Move by calendar days before converting to instants, including 23/25-hour days.
+export function localMidnight(day: string, timezone: string, offset = 0) {
+  const date = new Date(day + 'T00:00:00Z')
+  date.setUTCDate(date.getUTCDate() + offset)
+  return fromDateTimeLocalString(date.toISOString().slice(0, 10) + 'T00:00', timezone)
+}
+
+export function organizationWeek(now: Date, timezone: string, offset = 0) {
+  const day = localDateKey(now, timezone)
+  const daysFromMonday = (new Date(day + 'T00:00:00Z').getUTCDay() + 6) % 7
+  const first = offset * 7 - daysFromMonday
+  return { start: localMidnight(day, timezone, first), end: localMidnight(day, timezone, first + 7) }
+}

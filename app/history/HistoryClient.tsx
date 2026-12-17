@@ -13,16 +13,8 @@ type Batch = {
   completionReport?: { receivedGrams: number | null; producedUnits: number; producedGrams: number | null; shakeGrams: number; wasteGrams: number; missingLabels: number; issues: string | null } | null
 }
 
-const SKIPPED_PREFIX = '[Skipped] '
-
-function getProducedBaseUnits(steps: (Step & { unitRatio?: number })[]) {
-  const countSteps = steps.filter(step => step.type === 'COUNT' && !step.name.startsWith(SKIPPED_PREFIX))
-  if (!countSteps.length) return 0
-
-  return Math.max(
-    ...countSteps.map(step => Math.floor(step.completedQuantity * (step.unitRatio || 1)))
-  )
-}
+import { organizationWeek } from '@/lib/timezone'
+import { getProducedBaseUnits } from '@/lib/inventory'
 
 function getProductionResult(batch: Batch) {
   if (batch.targetQuantity == null || batch.targetQuantity <= 0) return null
@@ -46,17 +38,15 @@ function getCompletedAt(batch: Batch) {
   return new Date(batch.completedDate || batch.startDate || batch.createdAt)
 }
 
-export default function HistoryClient({ initialBatches }: { initialBatches: Batch[] }) {
+export default function HistoryClient({ initialBatches, timezone }: { timezone: string; initialBatches: Batch[] }) {
   const [filter, setFilter] = useState<'ALL' | 'COMPLETED' | 'CANCELLED'>('ALL')
 
   const batches = filter === 'ALL'
     ? initialBatches
     : initialBatches.filter(b => b.status === filter)
-  const weekStart = new Date()
-  weekStart.setDate(weekStart.getDate() - 7)
-  weekStart.setHours(0, 0, 0, 0)
+  const week = organizationWeek(new Date(), timezone)
   const weeklyResults = initialBatches
-    .filter(batch => batch.status === 'COMPLETED' && getCompletedAt(batch) >= weekStart)
+    .filter(batch => batch.status === 'COMPLETED' && getCompletedAt(batch) >= week.start && getCompletedAt(batch) < week.end)
     .map(batch => ({ batch, result: getProductionResult(batch) }))
     .filter((item): item is { batch: Batch; result: NonNullable<ReturnType<typeof getProductionResult>> } => Boolean(item.result))
   const weeklySummary = weeklyResults.reduce(
@@ -78,7 +68,7 @@ export default function HistoryClient({ initialBatches }: { initialBatches: Batc
         <section className="mb-4 rounded-xl border border-input bg-card p-4">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Last 7 days</p>
+              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Batches completed this week</p>
               <h2 className="mt-0.5 text-base font-semibold text-foreground">Production result</h2>
             </div>
             <div className={`rounded-lg px-2.5 py-1 text-xs font-bold tabular-nums ${
@@ -86,7 +76,7 @@ export default function HistoryClient({ initialBatches }: { initialBatches: Batc
                 ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
                 : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
             }`}>
-              {weeklyPct}%
+              {weeklyPct}% of target
             </div>
           </div>
           <div className="mt-3 h-2 rounded-full bg-muted overflow-hidden">
@@ -97,23 +87,23 @@ export default function HistoryClient({ initialBatches }: { initialBatches: Batc
           </div>
           <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-5">
             <div className="rounded-lg bg-muted/45 px-3 py-2">
-              <p className="text-[10px] text-muted-foreground">Batches</p>
+              <p className="text-xs text-muted-foreground">Batches</p>
               <p className="text-sm font-bold tabular-nums text-foreground">{weeklyResults.length}</p>
             </div>
             <div className="rounded-lg bg-muted/45 px-3 py-2">
-              <p className="text-[10px] text-muted-foreground">Produced</p>
+              <p className="text-xs text-muted-foreground">Produced</p>
               <p className="text-sm font-bold tabular-nums text-foreground">{weeklySummary.produced.toLocaleString()}</p>
             </div>
             <div className="rounded-lg bg-muted/45 px-3 py-2">
-              <p className="text-[10px] text-muted-foreground">Target</p>
+              <p className="text-xs text-muted-foreground">Target</p>
               <p className="text-sm font-bold tabular-nums text-foreground">{weeklySummary.target.toLocaleString()}</p>
             </div>
             <div className="rounded-lg bg-muted/45 px-3 py-2">
-              <p className="text-[10px] text-muted-foreground">Short</p>
+              <p className="text-xs text-muted-foreground">Short</p>
               <p className="text-sm font-bold tabular-nums text-amber-700 dark:text-amber-300">{weeklySummary.short.toLocaleString()}</p>
             </div>
             <div className="rounded-lg bg-muted/45 px-3 py-2">
-              <p className="text-[10px] text-muted-foreground">Over</p>
+              <p className="text-xs text-muted-foreground">Over</p>
               <p className="text-sm font-bold tabular-nums text-emerald-700 dark:text-emerald-300">{weeklySummary.over.toLocaleString()}</p>
             </div>
           </div>
@@ -155,8 +145,8 @@ export default function HistoryClient({ initialBatches }: { initialBatches: Batc
             const pct = Math.round((completedSteps / batch.steps.length) * 100)
             const productionResult = getProductionResult(batch)
             const date = batch.completedDate
-              ? new Date(batch.completedDate).toLocaleDateString()
-              : new Date(batch.startDate).toLocaleDateString()
+              ? new Date(batch.completedDate).toLocaleDateString('en-US', { timeZone: timezone })
+              : new Date(batch.startDate).toLocaleDateString('en-US', { timeZone: timezone })
 
             return (
               <Link
@@ -176,7 +166,7 @@ export default function HistoryClient({ initialBatches }: { initialBatches: Batc
                       <p className="text-xs text-foreground mt-0.5">{batch.product?.name || batch.recipe.name} · {batch.targetQuantity ? `${batch.targetQuantity} ${batch.baseUnit}` : <span className="text-blue-500">Open batch</span>}</p>
                     </div>
                   </div>
-                  <span className="text-[10px] text-muted-foreground/70 tabular-nums shrink-0 ml-2">{date}</span>
+                  <span className="text-xs text-muted-foreground/70 tabular-nums shrink-0 ml-2">{date}</span>
                 </div>
 
                 <div className="flex items-center gap-3">
@@ -186,13 +176,13 @@ export default function HistoryClient({ initialBatches }: { initialBatches: Batc
                       style={{ width: `${Math.min(productionResult?.pct ?? pct, 100)}%` }}
                     />
                   </div>
-                  <span className="text-[10px] text-foreground tabular-nums">
-                    {productionResult ? `${productionResult.pct}% · ${productionResult.label}` : `${completedSteps}/${batch.steps.length} steps · ${pct}%`}
+                  <span className="text-xs text-foreground tabular-nums">
+                    {productionResult ? `${productionResult.pct}% finished · ${productionResult.label}` : `${completedSteps}/${batch.steps.length} steps · ${pct}%`}
                   </span>
                 </div>
 
                 {productionResult && (
-                  <div className="mt-2 grid grid-cols-3 gap-2 text-[10px]">
+                  <div className="mt-2 grid grid-cols-3 gap-2 text-xs">
                     <div className="rounded-lg bg-muted/45 px-2 py-1.5">
                       <p className="text-muted-foreground">Produced</p>
                       <p className="font-semibold tabular-nums text-foreground">{productionResult.produced.toLocaleString()}</p>
@@ -214,7 +204,7 @@ export default function HistoryClient({ initialBatches }: { initialBatches: Batc
                   </div>
                 )}
                 {batch.completionReport && (
-                  <p className="mt-2 text-[10px] font-medium text-blue-600 dark:text-blue-400">Report ready · {batch.completionReport.producedGrams == null ? `${batch.completionReport.producedUnits.toLocaleString()} produced` : `${batch.completionReport.producedGrams.toLocaleString()} g packed`} · {batch.completionReport.wasteGrams.toLocaleString()} g waste</p>
+                  <p className="mt-2 text-xs font-medium text-blue-600 dark:text-blue-400">Report ready · {batch.completionReport.producedGrams == null ? `${batch.completionReport.producedUnits.toLocaleString()} produced` : `${batch.completionReport.producedGrams.toLocaleString()} g packed`} · {batch.completionReport.wasteGrams.toLocaleString()} g waste</p>
                 )}
               </Link>
             )

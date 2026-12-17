@@ -38,7 +38,7 @@ export async function POST(request: NextRequest) {
     }
 
     const targetWorker = await prisma.worker.findFirst({
-      where: { id: workerId, organizationId: session.user.organizationId },
+      where: { id: workerId, archivedAt: null, organizationId: session.user.organizationId },
       select: { id: true },
     });
     if (!targetWorker) {

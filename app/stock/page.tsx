@@ -4,36 +4,9 @@ import { ArchiveBoxIcon, ChevronRightIcon } from '@heroicons/react/24/solid'
 import AppShell from '@/app/components/AppShell'
 import EmptyState from '@/app/components/EmptyState'
 import { getSession } from '@/lib/session'
-import { prisma } from '@/lib/prisma'
 import { getOrganizationName } from '@/lib/organization'
-import { getProducedBaseUnits, getRemovedQuantity } from '@/lib/inventory'
-import { stockAfterAdjustments } from '@/lib/operationalView'
+import { getProductStock, type ProductStock } from '@/lib/stock'
 import StockCountButton from './StockCountButton'
-
-type StockBatch = {
-  id: string
-  name: string
-  baseUnit: string
-  status: string
-  recipe: { id: string; name: string; brand: string | null }
-  product: { id: string; name: string; brand: string | null } | null
-  steps: { name: string; order: number; type: string; completedQuantity: number; unitRatio: number }[]
-  removals: { quantity: number }[]
-}
-
-type ProductStock = {
-  key: string
-  recipeId: string
-  productId: string | null
-  product: string
-  brand: string
-  baseUnit: string
-  produced: number
-  removed: number
-  onHand: number
-  adjusted: boolean
-  batches: { id: string; name: string; onHand: number; status: string }[]
-}
 
 export const dynamic = 'force-dynamic'
 
@@ -41,67 +14,11 @@ export default async function StockPage() {
   const session = await getSession()
   if (!session) redirect('/')
 
-  const [organizationName, batches, adjustments] = await Promise.all([
+  const [organizationName, products] = await Promise.all([
     getOrganizationName(session.organizationId),
-    prisma.batch.findMany({
-      where: { organizationId: session.organizationId },
-      select: {
-        id: true,
-        name: true,
-        baseUnit: true,
-        status: true,
-        recipe: { select: { id: true, name: true, brand: true } },
-        product: { select: { id: true, name: true, brand: true } },
-        steps: {
-          orderBy: { order: 'asc' },
-          select: { name: true, order: true, type: true, completedQuantity: true, unitRatio: true },
-        },
-        removals: { select: { quantity: true } },
-      },
-      orderBy: { startDate: 'desc' },
-    }),
-    prisma.stockAdjustment.findMany({
-      where: { organizationId: session.organizationId },
-      select: { recipeId: true, productId: true, quantityDelta: true },
-    }),
+    getProductStock(session.organizationId),
   ])
-
-  const products = new Map<string, ProductStock>()
-  for (const batch of batches as StockBatch[]) {
-    const produced = getProducedBaseUnits(batch.steps)
-    const removed = getRemovedQuantity(batch.removals)
-
-    const brand = batch.product?.brand?.trim() || batch.recipe.brand?.trim() || 'Unassigned'
-    const productKey = batch.product?.id || `recipe:${batch.recipe.id}`
-    const current = products.get(productKey) || {
-      key: productKey,
-      recipeId: batch.recipe.id,
-      productId: batch.product?.id || null,
-      product: batch.product?.name || batch.recipe.name,
-      brand,
-      baseUnit: batch.baseUnit,
-      produced: 0,
-      removed: 0,
-      onHand: 0,
-      adjusted: false,
-      batches: [],
-    }
-    const batchOnHand = Math.max(0, produced - removed)
-    current.produced += produced
-    current.removed += removed
-    current.onHand += batchOnHand
-    current.batches.push({ id: batch.id, name: batch.name, onHand: batchOnHand, status: batch.status })
-    products.set(productKey, current)
-  }
-
-  for (const product of products.values()) {
-    const deltas = adjustments.filter(adjustment => (adjustment.productId || `recipe:${adjustment.recipeId}`) === product.key).map(adjustment => adjustment.quantityDelta)
-    product.onHand = stockAfterAdjustments(product.onHand, deltas)
-    product.adjusted = deltas.length > 0
-  }
-
-  const inStock = [...products.values()]
-    .sort((a, b) => a.brand.localeCompare(b.brand) || a.product.localeCompare(b.product))
+  const inStock = products.sort((a, b) => a.brand.localeCompare(b.brand) || a.product.localeCompare(b.product))
   const grouped = new Map<string, ProductStock[]>()
   for (const product of inStock) {
     grouped.set(product.brand, [...(grouped.get(product.brand) || []), product])
@@ -121,7 +38,7 @@ export default async function StockPage() {
         </div>
 
         {grouped.size === 0 ? (
-          <EmptyState icon="inbox" title="No finished stock yet" description="Finished output will appear here as workers record production." />
+          <EmptyState icon="inbox" title="No finished stock yet" description="Start a batch and record its final counting step to see stock here." />
         ) : (
           <div className="space-y-7">
             {[...grouped.entries()].map(([brand, brandProducts]) => (
@@ -136,7 +53,7 @@ export default async function StockPage() {
                       <div className="flex items-start justify-between gap-4">
                         <div className="min-w-0">
                           <h3 className="truncate text-base font-semibold text-foreground">{product.product}</h3>
-                          <p className="mt-1 text-xs text-muted-foreground">{product.adjusted ? 'Physical count corrected' : `${product.batches.length} batch${product.batches.length === 1 ? '' : 'es'} holding stock`}</p>
+                          <p className="mt-1 text-xs text-muted-foreground">{product.onHand === 0 ? 'No finished stock on hand' : product.adjusted ? 'Physical count corrected' : `${product.batches.length} batch${product.batches.length === 1 ? '' : 'es'} recorded`}</p>
                         </div>
                         <div className="text-right">
                           <p className="text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400">{product.onHand.toLocaleString()}</p>
@@ -148,7 +65,7 @@ export default async function StockPage() {
                         <div><p className="text-sm font-bold tabular-nums text-foreground">{product.removed.toLocaleString()}</p><p className="text-[10px] uppercase tracking-wide text-muted-foreground">Removed</p></div>
                       </div>}
                       {<div className="mt-3 space-y-1">
-                        {product.adjusted && <p className="text-xs text-muted-foreground">Contributing batches (historical balances; physical count above is authoritative)</p>}
+                        {product.adjusted && <p className="text-xs text-muted-foreground">Batch balances before adjustments. The total above includes physical counts.</p>}
                         {product.batches.map((batch) => (
                           <Link key={batch.id} href={`/batches/${batch.id}`} className="flex min-h-[44px] items-center justify-between gap-3 rounded-lg px-2 text-sm hover:bg-muted/40 active:bg-muted/60">
                             <span className="min-w-0 truncate text-muted-foreground">{batch.name}</span>

@@ -18,6 +18,7 @@ import {
 import { useDialogFocus } from './useDialogFocus'
 import ThemeToggle from './ThemeToggle'
 import { haptic } from '@/lib/haptic'
+import { signOut } from '@/lib/logout'
 import type { Session } from '@/lib/session'
 
 type Props = {
@@ -39,11 +40,18 @@ export default function MoreMenu({ session, open, onClose }: Props) {
   useEffect(() => {
     if (!open || isOwner) return
     const check = () => {
-      fetch('/api/shifts')
-        .then((r) => r.json())
-        .then((d) => setOnShift(!!d.activeShift))
-        .catch(() => setClockError('Unable to check shift. Reopen to retry.'))
-        .finally(() => setChecking(false))
+      setChecking(true)
+      setClockError('')
+      fetch('/api/shifts', { cache: 'no-store' })
+        .then(r => {
+          if (!r.ok) throw new Error()
+          return r.json()
+        })
+        .then(data => {
+          setOnShift(!!data.activeShift)
+          setChecking(false)
+        })
+        .catch(() => setClockError('Unable to check shift. Reload to retry.'))
     }
     check()
     const onChange = () => check()
@@ -88,18 +96,12 @@ export default function MoreMenu({ session, open, onClose }: Props) {
     setClockLoading(false)
   }
 
-  const handleLogout = async () => {
-    haptic('light')
-    await fetch('/api/auth/logout', { method: 'POST' })
-    window.location.href = '/'
-  }
-
   // Links shown for the current role. Primary nav items (Batches, Shift,
   // My Day, Dashboard, etc.) intentionally stay in BottomNav — this sheet
   // only surfaces "secondary" destinations.
   type Item = { href: string; label: string; Icon: any }
   const items: Item[] = isOwner
-    ? []
+    ? [{ href: '/dashboard', label: 'Overview', Icon: ChartBarIcon }, { href: '/workers?view=hours', label: 'Team hours', Icon: ClockIcon }]
     : session.role === 'SUPERVISOR'
       ? [
           { href: '/stock', label: 'Stock', Icon: ClockIcon },
@@ -206,8 +208,6 @@ export default function MoreMenu({ session, open, onClose }: Props) {
           </div>
         )}
 
-        {/* Link list. Owners use the four-item primary navigation; this sheet
-            stays focused on account controls instead of repeating destinations. */}
         {items.length > 0 && <div className="p-3 space-y-1">
           {items.map((item) => {
             const active = isActive(item.href)
@@ -237,7 +237,7 @@ export default function MoreMenu({ session, open, onClose }: Props) {
               <ThemeToggle />
           </div>
           <button
-            onClick={handleLogout}
+            onClick={() => signOut(setClockError)}
             className="bf-btn bf-btn-ghost bf-btn-sm"
           >
             <ArrowRightOnRectangleIcon className="w-4 h-4" />

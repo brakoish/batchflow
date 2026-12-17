@@ -13,6 +13,7 @@ export async function GET() {
     const workers = await prisma.worker.findMany({
       where: {
         organizationId: session.user.organizationId,
+        archivedAt: null,
       },
       select: {
         id: true,

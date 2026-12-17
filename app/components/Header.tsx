@@ -11,7 +11,7 @@ import {
   PlayIcon,
 } from '@heroicons/react/24/outline'
 import ThemeToggle from './ThemeToggle'
-import { haptic } from '@/lib/haptic'
+import { signOut } from '@/lib/logout'
 import type { Session } from '@/lib/session'
 
 type HeaderProps = {
@@ -31,25 +31,32 @@ export default function Header({ session, organizationName }: HeaderProps) {
   const isSupervisor = session.role === 'SUPERVISOR'
 
   useEffect(() => {
+    const recheck = (event: PageTransitionEvent) => { if (event.persisted) window.location.reload() }
+    window.addEventListener('pageshow', recheck)
+    return () => window.removeEventListener('pageshow', recheck)
+  }, [])
+
+  useEffect(() => {
     if (isOwner) return
     const checkShift = () => {
-      fetch('/api/shifts')
-        .then(r => r.json())
-        .then(d => setOnShift(!!d.activeShift))
+      setChecking(true)
+      setClockError('')
+      fetch('/api/shifts', { cache: 'no-store' })
+        .then(r => {
+          if (!r.ok) throw new Error()
+          return r.json()
+        })
+        .then(data => {
+          setOnShift(!!data.activeShift)
+          setChecking(false)
+        })
         .catch(() => setClockError('Unable to check shift. Reload to retry.'))
-        .finally(() => setChecking(false))
     }
     checkShift()
     // Listen for clock-in/out events from other components
     window.addEventListener('shift-changed', checkShift)
     return () => window.removeEventListener('shift-changed', checkShift)
   }, [isOwner, pathname])
-
-  const handleLogout = async () => {
-    haptic('light')
-    await fetch('/api/auth/logout', { method: 'POST' })
-    window.location.href = '/'
-  }
 
   const clock = async (method: 'POST' | 'PATCH') => {
     if (clockBusy) return
@@ -169,7 +176,7 @@ export default function Header({ session, organizationName }: HeaderProps) {
           <span className="hidden sm:block text-sm text-muted-foreground">{session.name}</span>
           
           <button
-            aria-label={translateUi('Sign Out', session.preferredLanguage)} onClick={handleLogout}
+            aria-label={translateUi('Sign Out', session.preferredLanguage)} onClick={() => signOut(setClockError)}
             className="hidden sm:inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-[10px] text-muted-foreground transition-all hover:bg-muted hover:text-foreground active:scale-[0.96]"
           >
             <ArrowRightOnRectangleIcon className="w-5 h-5" />

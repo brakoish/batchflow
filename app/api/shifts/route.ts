@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { requireSession } from '@/lib/auth'
-import { localDateKey, fromDateTimeLocalString } from '@/lib/timezone'
+import { localDateKey, localMidnight } from '@/lib/timezone'
 
 // GET current shift for logged-in worker
 export async function GET() {
@@ -9,11 +9,8 @@ export async function GET() {
     const session = await requireSession()
     if (!session.user.workerId) return NextResponse.json({ error: 'No worker bound to session' }, { status: 400 })
 
-    const worker = await prisma.worker.findUnique({
-      where: { id: session.user.workerId },
-      include: { organization: { select: { timezone: true } } },
-    })
-
+    const { timezone } = session.user
+    const today = localDateKey(new Date(), timezone)
     const activeShift = await prisma.shift.findFirst({
       where: { workerId: session.user.workerId, status: 'ACTIVE' },
       orderBy: { startedAt: 'desc' },
@@ -22,7 +19,7 @@ export async function GET() {
     const todayShifts = await prisma.shift.findMany({
       where: {
         workerId: session.user.workerId,
-        startedAt: { gte: fromDateTimeLocalString(`${localDateKey(new Date(), worker?.organization?.timezone || 'America/New_York')}T00:00`, worker?.organization?.timezone || 'America/New_York') },
+        startedAt: { gte: localMidnight(today, timezone), lt: localMidnight(today, timezone, 1) },
       },
       orderBy: { startedAt: 'desc' },
     })
@@ -30,7 +27,7 @@ export async function GET() {
     return NextResponse.json({
       activeShift,
       todayShifts,
-      timezone: worker?.organization?.timezone || 'America/New_York'
+      timezone,
     })
   } catch (error) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -45,6 +42,8 @@ export async function POST() {
 
     return await prisma.$transaction(async tx => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${session.user.workerId}))`
+    const worker = await tx.worker.findUnique({ where: { id: session.user.workerId, organizationId: session.user.organizationId, archivedAt: null }, select: { id: true } })
+    if (!worker) return NextResponse.json({ error: 'Employee is unavailable' }, { status: 403 })
     // Check if already clocked in
     const existing = await tx.shift.findFirst({
       where: { workerId: session.user.workerId, status: 'ACTIVE' },

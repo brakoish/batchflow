@@ -77,7 +77,7 @@ export default function BottomNav({ session }: Props) {
   const items = role === 'OWNER' ? ownerItems : role === 'SUPERVISOR' ? supervisorItems : workerItems
 
   const ownerRouteGroups: Record<string, string[]> = {
-    '/batches': ['/batches', '/stock', '/history'],
+    '/batches': ['/batches', '/dashboard', '/stock', '/history'],
     '/recipes': ['/recipes', '/products'],
     '/analytics': ['/analytics'],
     '/org': ['/org', '/workers', '/teams', '/timesheet', '/reminders', '/announcements', '/tools'],
@@ -104,7 +104,7 @@ export default function BottomNav({ session }: Props) {
                 }`}
               >
                 <Icon className="w-6 h-6" />
-                <span className="text-[11px] leading-none font-medium">{translateUi(item.label, session.preferredLanguage)}</span>
+                <span className="text-xs leading-none font-medium">{translateUi(item.label, session.preferredLanguage)}</span>
               </Link>
             )
           })}
@@ -133,7 +133,7 @@ export default function BottomNav({ session }: Props) {
                 </span>
               )}
             </span>
-            <span className="text-[11px] leading-none font-medium">{translateUi('More', session.preferredLanguage)}</span>
+            <span className="text-xs leading-none font-medium">{translateUi('More', session.preferredLanguage)}</span>
           </button>
         </div>
       </nav>

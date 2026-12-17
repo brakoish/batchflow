@@ -1,58 +1,18 @@
-import { getServerSession } from 'next-auth/next'
-import { cookies } from 'next/headers'
-import { prisma } from '@/lib/prisma'
-import { authOptions } from './authOptions'
+import { getPinSessionWorker } from './workerPinSession'
 
 export type Session = {
   id: string
   name: string
-  email?: string
   role: string
   organizationId: string
   workerId?: string
+  timezone: string
   preferredLanguage: string
-  type: 'nextauth' | 'pin'
+  type: 'pin'
 }
 
 export async function getSession() {
-  // Try NextAuth session first (Google/email users)
-  const nextAuthSession = await getServerSession(authOptions)
-  
-  if (nextAuthSession?.user) {
-    const workerPreference = nextAuthSession.user.workerId
-      ? await prisma.worker.findUnique({ where: { id: nextAuthSession.user.workerId }, select: { preferredLanguage: true } })
-      : null
-    return {
-      id: nextAuthSession.user.id,
-      name: nextAuthSession.user.name,
-      email: nextAuthSession.user.email,
-      role: nextAuthSession.user.role,
-      organizationId: nextAuthSession.user.organizationId,
-      workerId: nextAuthSession.user.workerId,
-      preferredLanguage: workerPreference?.preferredLanguage || 'en',
-      type: 'nextauth' as const,
-    }
-  }
-  
-  // Fall back to workerId cookie (PIN users)
-  const cookieStore = await cookies()
-  const workerId = cookieStore.get('workerId')?.value
-  
-  if (!workerId) {
-    return null
-  }
-  
-  const worker = await prisma.worker.findUnique({
-    where: { id: workerId },
-    select: {
-      id: true,
-      name: true,
-      role: true,
-      organizationId: true,
-      preferredLanguage: true,
-    },
-  })
-  
+  const worker = await getPinSessionWorker()
   if (!worker) {
     return null
   }
@@ -63,6 +23,7 @@ export async function getSession() {
     role: worker.role,
     organizationId: worker.organizationId,
     workerId: worker.id,
+    timezone: worker.organization.timezone,
     preferredLanguage: worker.preferredLanguage,
     type: 'pin' as const,
   }

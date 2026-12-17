@@ -30,7 +30,7 @@ import { haptic } from '@/lib/haptic'
 import { formatTimeInTz, formatDateInTz } from '@/lib/timezone'
 import { emitBatchChanged, onBatchChanged } from '@/lib/batchEvents'
 import type { Session } from '@/lib/session'
-import { getProducedBaseUnits, getRemovedQuantity } from '@/lib/inventory'
+import { getProducedBaseUnits, getRemovedQuantity, quantityPresets } from '@/lib/inventory'
 import { formatMaterialQuantity, getMaterialReconciliation } from '@/lib/materialReconciliation'
 import { formatWeightConversion } from '@/lib/materialUnits'
 import { getEntryValue, isWeighInStep } from '@/lib/stepRecording'
@@ -135,12 +135,6 @@ function getProductionResult(batch: Pick<Batch, 'targetQuantity' | 'baseUnit' | 
   }
 }
 
-function getSmartAmounts(remaining: number | null) {
-  const defaults = [25, 50, 100]
-  if (remaining === null) return defaults
-  return defaults.filter(amount => amount <= remaining)
-}
-
 function PresetLogButtons({
   remaining,
   lastAmount,
@@ -152,15 +146,15 @@ function PresetLogButtons({
   disabled?: boolean
   onPick: (amount: number) => void
 }) {
-  const amounts = getSmartAmounts(remaining)
+  const amounts = quantityPresets(remaining, lastAmount)
   return (
     <div className="space-y-2">
-      {lastAmount && lastAmount > 0 && (remaining === null || lastAmount <= remaining) && (
+      {lastAmount && lastAmount > 0 && (remaining === null || lastAmount < remaining) && (
         <button
           type="button"
           onClick={() => onPick(lastAmount)}
           disabled={disabled}
-          className="bf-btn bf-btn-success bf-btn-lg bf-btn-full"
+          className="bf-btn bf-btn-success bf-btn-full"
         >
           Same as last: +{lastAmount.toLocaleString()}
         </button>
@@ -172,7 +166,7 @@ function PresetLogButtons({
             type="button"
             onClick={() => onPick(amt)}
             disabled={disabled}
-            className="bf-btn bf-btn-secondary bf-btn-lg"
+            className="bf-btn bf-btn-secondary"
           >
             +{amt}
           </button>
@@ -182,7 +176,7 @@ function PresetLogButtons({
             type="button"
             onClick={() => onPick(remaining)}
             disabled={disabled}
-            className="bf-btn bf-btn-soft bf-btn-lg"
+            className="bf-btn bf-btn-soft"
           >
             Rest: {remaining.toLocaleString()}
           </button>
@@ -231,6 +225,7 @@ export default function BatchDetailClient({
 
   // Edit modal state
   const [showEditModal, setShowEditModal] = useState(false)
+  const [showCompleted, setShowCompleted] = useState(false)
   const [editingSteps, setEditingSteps] = useState(false)
   const [showAddStepModal, setShowAddStepModal] = useState(false)
   const [newStepName, setNewStepName] = useState('')
@@ -1080,9 +1075,8 @@ export default function BatchDetailClient({
     }
   }
 
-  const overallPct = Math.round(
-    (batch.steps.filter(s => s.status === 'COMPLETED').length / batch.steps.length) * 100
-  )
+  const hiddenSteps = batch.steps.filter(step => step.status === 'COMPLETED' && !canAddWeighIn(step))
+  const collapseCompleted = !editingSteps && batch.status === 'ACTIVE' && hiddenSteps.length > 0 && stepsCompleted < totalSteps
   const stationStates = getStationStates(batch.steps)
   const activeStations = batch.status === 'ACTIVE' ? getActiveStations(batch.steps, 4) : []
   const primaryStation = activeStations
@@ -1234,10 +1228,10 @@ export default function BatchDetailClient({
               )
             })()}
             <span className="text-muted-foreground/30">·</span>
-            {isOpenEnded ? (
+            {!productionResult ? (
               <span className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">{stepsCompleted}/{totalSteps} steps</span>
             ) : (
-              <span className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">{productionResult?.pct ?? overallPct}%</span>
+              <span className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">{productionResult.pct}% finished</span>
             )}
             {batch.status !== 'ACTIVE' && (
               <span className={`text-xs font-medium px-2 py-0.5 rounded-full border ${
@@ -1302,6 +1296,11 @@ export default function BatchDetailClient({
                         : `${station.step.completedQuantity}${station.step.targetQuantity ? `/${station.step.targetQuantity}` : ''}`}
                     </span>
                   </div>
+                  {station.step.type === 'COUNT' && (
+                    <p className="text-xs tabular-nums text-foreground">
+                      {station.step.completedQuantity.toLocaleString()}{station.step.targetQuantity ? ` / ${station.step.targetQuantity.toLocaleString()}` : ''} {station.step.unitLabel}
+                    </p>
+                  )}
                   <p className="mt-0.5 text-xs text-muted-foreground truncate">
                     {station.latestLog
                       ? `${station.latestLog.worker.name} moved ${station.latestLog.quantity} · ${formatShortRelativeTime(station.latestLog.createdAt)}`
@@ -1318,7 +1317,7 @@ export default function BatchDetailClient({
               <div>
                 <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Batch Inventory</p>
                 <p className="text-sm font-semibold text-foreground">
-                  {availableQuantity.toLocaleString()} {batch.baseUnit} on hand
+                  {availableQuantity.toLocaleString()} {batch.baseUnit} left in this batch
                 </p>
               </div>
               {(session.role === 'OWNER' || session.role === 'SUPERVISOR') && batch.status !== 'CANCELLED' && (
@@ -1342,10 +1341,11 @@ export default function BatchDetailClient({
                 <p className="text-sm font-bold tabular-nums text-foreground">{removedQuantity.toLocaleString()}</p>
               </div>
               <div className="rounded-lg bg-muted/45 px-3 py-2">
-                <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">On hand</p>
+                <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Batch balance</p>
                 <p className="text-sm font-bold tabular-nums text-foreground">{availableQuantity.toLocaleString()}</p>
               </div>
             </div>
+            <p className="mt-2 text-xs text-muted-foreground">For product totals after physical counts, see <a className="underline" href="/stock">Current Stock</a>.</p>
             {batch.removals && batch.removals.length > 0 && (
               <div className="mt-3 border-t border-border/50 pt-2 space-y-1">
                 {batch.removals.slice(0, 3).map(removal => (
@@ -1397,7 +1397,7 @@ export default function BatchDetailClient({
                 <div>
                   <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Production Result</p>
                   <p className="text-sm font-semibold text-foreground">
-                    {productionResult.pct}% complete · {productionResult.label}
+                    {productionResult.pct}% finished · {productionResult.label}
                   </p>
                 </div>
                 <span className={`shrink-0 rounded-lg px-2.5 py-1 text-xs font-bold tabular-nums ${
@@ -1556,12 +1556,12 @@ export default function BatchDetailClient({
                 <div className="mt-3 space-y-1.5">
                   {batch.steps.filter(step => !isSkippedStep(step)).map((step, index) => (
                     <div key={step.id} className="flex items-center gap-2 rounded-lg bg-muted/45 px-3 py-2">
-                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-card text-[11px] font-bold text-muted-foreground tabular-nums">
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-card text-xs font-bold text-muted-foreground tabular-nums">
                         {index + 1}
                       </span>
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-sm font-medium text-foreground">{displayStepName(step)}</p>
-                        <p className="truncate text-[11px] text-muted-foreground">
+                        <p className="truncate text-xs text-muted-foreground">
                           {step.type === 'CHECK'
                             ? 'Worker taps Done'
                             : step.type === 'ENTRY'
@@ -1571,7 +1571,7 @@ export default function BatchDetailClient({
                             : `Worker logs ${step.unitLabel} as they go`}
                         </p>
                         {step.recipeStep?.notes && (
-                          <p className="truncate text-[11px] text-muted-foreground/75">{step.recipeStep.notes}</p>
+                          <p className="truncate text-xs text-muted-foreground/75">{step.recipeStep.notes}</p>
                         )}
                       </div>
                     </div>
@@ -1586,7 +1586,13 @@ export default function BatchDetailClient({
             </>
           )}
 
+          {collapseCompleted && (
+            <button className="bf-btn bf-btn-secondary bf-btn-full" aria-expanded={showCompleted} onClick={() => setShowCompleted(!showCompleted)}>
+              {showCompleted ? 'Hide' : 'Show'} completed steps ({hiddenSteps.length})
+            </button>
+          )}
           {batch.steps.map((step, stepIndex) => {
+            if (collapseCompleted && !showCompleted && hiddenSteps.includes(step)) return null
             const isSkipped = isSkippedStep(step)
             const isCompleted = step.status === 'COMPLETED' && !isSkipped
             const stationState = stationStates.find(state => state.step.id === step.id)
@@ -1671,7 +1677,7 @@ export default function BatchDetailClient({
                   {/* Right: action or status */}
                   {!isCompleted && !isSkipped && step.type === 'COUNT' && canLogCountStep(step) && (
                     <button
-                      onClick={() => openLogForStep(step)}
+                      aria-label={`Log ${displayStepName(step)}`} onClick={() => openLogForStep(step)}
                       className="bf-btn bf-btn-success shrink-0"
                     >
                       <PlusIcon className="w-4 h-4" />Log
@@ -1684,6 +1690,7 @@ export default function BatchDetailClient({
                   )}
                   {!isCompleted && !isSkipped && step.type === 'CHECK' && canCompleteCheckStep(step) && (
                     <button
+                      aria-label={`Confirm ${displayStepName(step)}`}
                       onClick={() => { haptic('light'); handleCheckComplete(step); }}
                       disabled={loading}
                       className="bf-btn bf-btn-success min-w-[92px] shrink-0"
@@ -1692,12 +1699,12 @@ export default function BatchDetailClient({
                     </button>
                   )}
                   {!isCompleted && !isSkipped && step.type === 'ENTRY' && canRecordEntryStep(step) && (
-                    <button onClick={() => openLogForStep(step)} className="bf-btn bf-btn-success min-w-[92px] shrink-0">
+                    <button aria-label={`Enter ${displayStepName(step)}`} onClick={() => openLogForStep(step)} className="bf-btn bf-btn-success min-w-[92px] shrink-0">
                       <PencilSquareIcon className="w-4 h-4" />{translateUi('Enter', session.preferredLanguage)}
                     </button>
                   )}
                   {!isSkipped && canAddWeighIn(step) && (
-                    <button onClick={() => openLogForStep(step)} className="bf-btn bf-btn-secondary min-w-[92px] shrink-0">
+                    <button aria-label={`Add more ${displayStepName(step)}`} onClick={() => openLogForStep(step)} className="bf-btn bf-btn-secondary min-w-[92px] shrink-0">
                       <PlusIcon className="w-4 h-4" />{translateUi('Add more', session.preferredLanguage)}
                     </button>
                   )}
@@ -1961,7 +1968,7 @@ export default function BatchDetailClient({
               </div>
               {primaryStation.type === 'COUNT' || primaryStation.type === 'ENTRY' ? (
                 <button
-                  onClick={() => openLogForStep(primaryStation)}
+                  aria-label={`${primaryStation.type === 'ENTRY' ? 'Record' : 'Log'} ${displayStepName(primaryStation)}`} onClick={() => openLogForStep(primaryStation)}
                   className="bf-btn bf-btn-success bf-btn-lg px-5 text-sm"
                 >
                   {primaryStation.type === 'ENTRY' ? <PencilSquareIcon className="w-4 h-4" /> : <PlusIcon className="w-4 h-4" />}
@@ -2218,12 +2225,12 @@ export default function BatchDetailClient({
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-end sm:items-center justify-center">
           <div
             ref={recordingDialogRef} role="dialog" aria-modal="true" aria-label={translateUi('Log Progress', session.preferredLanguage)}
-            className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-card border border rounded-t-2xl sm:rounded-2xl safe-bottom"
+            className="w-full max-w-md max-h-[96dvh] flex flex-col bg-card border rounded-t-2xl sm:rounded-2xl safe-bottom"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="p-5">
+            <div className="overflow-y-auto p-3 sm:p-5">
               {/* Header */}
-              <div className="flex items-center justify-between mb-5">
+              <div className="flex items-center justify-between mb-2">
                 <div>
                   <p className="text-sm font-semibold text-foreground">{displayStepName(selectedStep)}</p>
                   <p className="text-xs text-foreground tabular-nums mt-0.5">
@@ -2259,7 +2266,7 @@ export default function BatchDetailClient({
                 return (
                   <>
                     {safeRemaining !== null && (
-                      <div className="mb-4 rounded-xl border border-border bg-muted/35 px-3 py-2">
+                      <div className="mb-2 flex items-center justify-between gap-2 rounded-lg bg-muted/50 px-3 py-1.5">
                         <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{translateUi('Safe to log', session.preferredLanguage)}</p>
                         <p className="text-sm font-semibold text-foreground tabular-nums">
                           {safeRemaining.toLocaleString()} {selectedStep.unitLabel}
@@ -2274,7 +2281,7 @@ export default function BatchDetailClient({
                       onPick={handleQuickAmount}
                     />}
 
-                    <div className="mt-4">
+                    <div className="mt-2">
                       <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">{translateUi('Enter amount', session.preferredLanguage)}</p>
                       <input
                         ref={quantityRef}
@@ -2286,7 +2293,7 @@ export default function BatchDetailClient({
                         onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); handleSubmit() } if (event.key === 'Escape' && !loading) setSelectedStep(null) }}
                         value={quantity}
                         placeholder="0"
-                        className={`w-full px-4 py-3.5 rounded-xl border text-3xl font-bold text-center tabular-nums placeholder:text-muted-foreground/45 focus:outline-none transition-all ${
+                        className={`w-full px-4 py-1.5 rounded-xl border text-2xl font-bold text-center tabular-nums placeholder:text-muted-foreground/45 focus:outline-none transition-all ${
                           customTooHigh
                             ? 'bg-red-500/10 border-red-500/40 text-red-600 dark:text-red-400'
                             : customQuantity > 0
@@ -2304,7 +2311,7 @@ export default function BatchDetailClient({
                           = {formatWeightConversion(customQuantity, selectedStep.unitLabel)}
                         </p>
                       )}
-                      <div className="grid grid-cols-3 gap-2 mt-3">
+                      <div className="grid grid-cols-3 gap-1.5 mt-2">
                         {keypad.map((key) => (
                           <button
                             key={key}
@@ -2317,7 +2324,7 @@ export default function BatchDetailClient({
                               else if (key === '.') setQuantity(prev => prev.includes('.') ? prev : `${prev || '0'}.`)
                               else setQuantity(prev => `${prev}${key}`.replace(/^0+(\d)/, '$1').slice(0, 8))
                             }}
-                            className="bf-btn bf-btn-secondary min-h-[56px] text-xl font-bold"
+                            className="bf-btn bf-btn-secondary min-h-[46px] text-lg font-bold"
                           >
                             {key === 'clear' ? 'Clear' : key === 'back' ? 'Back' : key}
                           </button>
@@ -2325,7 +2332,7 @@ export default function BatchDetailClient({
                       </div>
                     </div>
 
-                    <div className="mt-4">
+                    <div className="mt-2">
                       {showNoteInput ? (
                         <input
                           type="text"
@@ -2353,11 +2360,12 @@ export default function BatchDetailClient({
 
               {error && <p role="alert" className="text-red-500 dark:text-red-400 text-xs mt-3 text-center">{error}</p>}
 
-              {/* Submit */}
+            </div>
+            <div className="shrink-0 border-t border-border p-3">
               <button
                 onClick={handleSubmit}
                 disabled={loading || quantity === '' || Number(quantity) < 0 || (selectedStep?.type !== 'ENTRY' && Number(quantity) === 0) || (selectedStep && getSafeRemaining(selectedStep) !== null && Number(quantity) > getSafeRemaining(selectedStep)!)}
-                className="bf-btn bf-btn-success bf-btn-lg bf-btn-full mt-4"
+                className="bf-btn bf-btn-success bf-btn-lg bf-btn-full"
               >
                 {loading
                   ? translateUi('Saving...', session.preferredLanguage)
@@ -2502,7 +2510,7 @@ export default function BatchDetailClient({
                   <p className="text-sm font-bold tabular-nums text-foreground">{removedQuantity.toLocaleString()}</p>
                 </div>
                 <div className="rounded-lg bg-muted/45 px-3 py-2">
-                  <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">On hand</p>
+                  <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Batch balance</p>
                   <p className="text-sm font-bold tabular-nums text-foreground">{availableQuantity.toLocaleString()}</p>
                 </div>
               </div>

@@ -16,6 +16,7 @@ export default async function OrgInvitePage() {
       name: true,
       slug: true,
       workers: {
+        where: { archivedAt: null },
         select: { id: true, name: true, role: true, createdAt: true },
         orderBy: { name: 'asc' },
       },
@@ -23,7 +24,7 @@ export default async function OrgInvitePage() {
   })
 
   if (!organization) {
-    redirect('/org/new')
+    redirect('/')
   }
 
   return (

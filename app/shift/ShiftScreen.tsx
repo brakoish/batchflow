@@ -9,14 +9,7 @@ import { haptic } from '@/lib/haptic'
 import { formatDuration } from '@/lib/format'
 
 type Shift = { id: string; startedAt: string }
-type TodayStats = { batches: number; units: number }
-type WorkerStats = {
-  totalUnits: number
-  totalShifts: number
-  totalHours: number
-  unitsPerHour: number
-  streak: number
-}
+import { fetchWorkerStats, type WorkerStats } from '@/lib/workerStats'
 
 export default function ShiftScreen({ worker, language = 'en' }: { language?: string; worker: { id: string; name: string; role: string } }) {
   const [checking, setChecking] = useState(true)
@@ -24,21 +17,24 @@ export default function ShiftScreen({ worker, language = 'en' }: { language?: st
   const [shift, setShift] = useState<Shift | null>(null)
   const [elapsed, setElapsed] = useState('0h 00m')
   const [loading, setLoading] = useState(false)
-  const [stats, setStats] = useState<TodayStats | null>(null)
+  const [statsError, setStatsError] = useState(false)
   const [workerStats, setWorkerStats] = useState<WorkerStats | null>(null)
   const [showStats, setShowStats] = useState(false)
-  const [timezone, setTimezone] = useState('America/New_York')
   const router = useRouter()
+
+  const loadStats = () => {
+    fetchWorkerStats().then(data => { setWorkerStats(data); setStatsError(false) })
+      .catch(() => { setWorkerStats(null); setStatsError(true) })
+  }
 
   useEffect(() => {
     const checkShift = async () => {
-      setChecking(true)
+      loadStats()
       try {
         const response = await fetch('/api/shifts', { cache: 'no-store' })
         if (!response.ok) throw new Error('Unable to check shift. Retry before clocking in.')
         const data = await response.json()
         setShift(data.activeShift || null)
-        setTimezone(data.timezone || 'America/New_York')
         setClockError('')
       } catch (error) { setClockError(error instanceof Error ? error.message : 'Shift status unavailable. Retry.') }
       finally { setChecking(false) }
@@ -47,26 +43,6 @@ export default function ShiftScreen({ worker, language = 'en' }: { language?: st
     window.addEventListener('shift-changed', checkShift)
     const timer = window.setInterval(checkShift, 30000)
 
-    // Fetch today's stats
-    fetch('/api/workers/activity', { cache: 'no-store' })
-      .then(r => { if (!r.ok) throw new Error('Statistics unavailable'); return r.json() })
-      .then(d => {
-        if (d.workers) {
-          const me = d.workers.find((w: any) => w.id === worker.id)
-          if (me) {
-            setStats({ batches: me.batches?.length || 0, units: me.todayUnits || 0 })
-          }
-        }
-      })
-      .catch(() => {})
-
-    // Fetch worker stats
-    fetch('/api/workers/stats', { cache: 'no-store' })
-      .then(r => { if (!r.ok) throw new Error('Statistics unavailable'); return r.json() })
-      .then(d => {
-        if (d.stats) setWorkerStats(d.stats)
-      })
-      .catch(() => {})
     return () => { window.removeEventListener('shift-changed', checkShift); window.clearInterval(timer) }
   }, [worker.id])
 
@@ -129,7 +105,7 @@ export default function ShiftScreen({ worker, language = 'en' }: { language?: st
     <div className="min-h-dvh bg-background flex flex-col">
       {clockError && <p role="alert">{clockError} <button onClick={() => window.dispatchEvent(new Event('shift-changed'))}>Retry shift status</button></p>}
       {/* Main Content */}
-      <div className="flex-1 flex flex-col items-center justify-center px-6 py-8">
+      <div className="mx-auto w-full max-w-md flex flex-col items-center px-5 py-6 safe-bottom">
         {/* Status Indicator */}
         <div className={`w-4 h-4 rounded-full mb-6 ${shift ? 'bg-success animate-pulse' : 'bg-muted'}`} />
 
@@ -139,32 +115,70 @@ export default function ShiftScreen({ worker, language = 'en' }: { language?: st
         </h1>
 
         {/* Welcome */}
-        <p className="text-lg text-foreground mb-8">{worker.name}</p>
+        <p className="text-lg text-foreground mb-3">{worker.name}</p>
 
         {/* Giant Timer */}
-        <div className="text-6xl font-bold text-foreground tabular-nums mb-8">
+        <div className="text-5xl font-bold text-foreground tabular-nums mb-2">
           {checking || clockError ? '—' : elapsed}
+        </div>
+
+        <Link href="/workers/me/timesheet" className="bf-btn bf-btn-ghost mb-3 self-center">{translateUi('My timesheet', language)}</Link>
+        <div className="w-full max-w-sm mb-5 space-y-3">
+          {shift ? (
+            <>
+              <Link
+                href="/batches"
+                className="bf-btn bf-btn-primary bf-btn-lg bf-btn-full"
+              >
+                View Batches
+              </Link>
+              <button
+                onClick={handleClockOut}
+                disabled={loading || checking || !!clockError}
+                className="bf-btn bf-btn-soft-danger bf-btn-lg bf-btn-full"
+              >
+                <StopIcon className="w-5 h-5" /> {translateUi('Clock Out', language)}
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                onClick={handleClockIn}
+                disabled={loading || checking || !!clockError}
+                className="bf-btn bf-btn-success bf-btn-lg bf-btn-full py-5 text-xl"
+              >
+                <PlayIcon className="w-6 h-6" /> {translateUi('Clock In', language)}
+              </button>
+              <Link
+                href="/batches"
+                className="bf-btn bf-btn-secondary bf-btn-full"
+              >
+                <QueueListIcon className="w-5 h-5" /> View Batches
+              </Link>
+            </>
+          )}
         </div>
 
         {/* Today's Stats */}
         <div className="flex gap-6 mb-6">
           <div className="flex items-center gap-2 text-muted-foreground">
             <CubeIcon className="w-5 h-5" />
-            <span className="text-sm">{stats ? `${stats.batches} batches` : 'Activity unavailable'}</span>
+            <span className="text-sm">{workerStats ? `${workerStats.todayBatches.length} ${workerStats.todayBatches.length === 1 ? 'batch' : 'batches'} today` : statsError ? 'Activity unavailable' : 'Loading activity…'}</span>
           </div>
           <div className="flex items-center gap-2 text-muted-foreground">
             <ClockIcon className="w-5 h-5" />
-            <span className="text-sm">{stats ? `${stats.units} units` : '—'}</span>
+            <span className="text-sm">{workerStats ? `${workerStats.todayUnits} finished` : '—'}</span>
           </div>
         </div>
 
-        {/* My Stats Button */}
+        {statsError && <button className="bf-btn bf-btn-secondary" onClick={loadStats}>Retry activity</button>}
         {workerStats && (
           <button
+            aria-expanded={showStats}
             onClick={() => setShowStats(!showStats)}
             className="bf-btn bf-btn-ghost bf-btn-sm mb-4"
           >
-            {showStats ? 'Hide' : 'Show'} My Stats
+            {showStats ? 'Hide' : 'Show'} weekly stats
           </button>
         )}
 
@@ -174,61 +188,25 @@ export default function ShiftScreen({ worker, language = 'en' }: { language?: st
             <div className="grid grid-cols-2 gap-4">
               <div className="text-center">
                 <p className="text-2xl font-bold text-foreground">{workerStats.totalUnits}</p>
-                <p className="text-xs text-muted-foreground">Total Units</p>
+                <p className="text-xs text-muted-foreground">Finished units</p>
               </div>
               <div className="text-center">
-                <p className="text-2xl font-bold text-foreground">{workerStats.unitsPerHour}</p>
+                <p className="text-2xl font-bold text-foreground">{workerStats.unitsPerHour ?? '—'}</p>
                 <p className="text-xs text-muted-foreground">Units/Hour</p>
               </div>
               <div className="text-center">
                 <p className="text-2xl font-bold text-foreground">{workerStats.totalShifts}</p>
-                <p className="text-xs text-muted-foreground">Shifts</p>
+                <p className="text-xs text-muted-foreground">Completed shifts</p>
               </div>
               <div className="text-center">
-                <p className="text-2xl font-bold text-success">{workerStats.streak}</p>
-                <p className="text-xs text-muted-foreground">Day Streak</p>
+                <p className="text-2xl font-bold text-success">{workerStats.activeDays}</p>
+                <p className="text-xs text-muted-foreground">Active days</p>
               </div>
             </div>
           </div>
         )}
       </div>
 
-      {/* Bottom Action */}
-      <div className="px-6 pb-8 safe-bottom space-y-3">
-        {shift ? (
-          <>
-            <Link
-              href="/batches"
-              className="bf-btn bf-btn-primary bf-btn-lg bf-btn-full"
-            >
-              View Batches
-            </Link>
-            <button
-              onClick={handleClockOut}
-              disabled={loading || checking || !!clockError}
-              className="bf-btn bf-btn-soft-danger bf-btn-lg bf-btn-full"
-            >
-              <StopIcon className="w-5 h-5" /> {translateUi('Clock Out', language)}
-            </button>
-          </>
-        ) : (
-          <>
-            <button
-              onClick={handleClockIn}
-              disabled={loading || checking || !!clockError}
-              className="bf-btn bf-btn-success bf-btn-lg bf-btn-full py-5 text-xl"
-            >
-              <PlayIcon className="w-6 h-6" /> {translateUi('Clock In', language)}
-            </button>
-            <Link
-              href="/batches"
-              className="bf-btn bf-btn-secondary bf-btn-full"
-            >
-              <QueueListIcon className="w-5 h-5" /> View Batches
-            </Link>
-          </>
-        )}
-      </div>
     </div>
   )
 }
