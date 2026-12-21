@@ -14,7 +14,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     const workerIds: string[] = [...new Set<string>(Array.isArray(body.workerIds) ? body.workerIds.map((workerId: unknown) => String(workerId)) : [])]
     if (!name) return NextResponse.json({ error: 'Team name is required' }, { status: 400 })
     return await withOperationalLock(session.user.organizationId, async tx => {
-      const count = await tx.worker.count({ where: { id: { in: workerIds }, archivedAt: null, organizationId: session.user.organizationId, role: { in: ['WORKER', 'SUPERVISOR'] } } })
+      const count = await tx.worker.count({ where: { id: { in: workerIds }, archivedAt: null, organizationId: session.user.organizationId, OR: [{ role: { in: ['WORKER', 'SUPERVISOR'] } }, { workTeamMemberships: { some: { teamId: id } } }] } })
       if (count !== workerIds.length) return NextResponse.json({ error: 'One or more employees are invalid' }, { status: 400 })
       const team = await (async () => {
         await tx.workTeam.update({ where: { id }, data: { name } })

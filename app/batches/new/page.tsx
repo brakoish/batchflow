@@ -37,7 +37,7 @@ export default async function NewBatchPage() {
     }),
     prisma.workTeam.findMany({
       where: { organizationId: session.organizationId },
-      select: { id: true, name: true, members: { where: { worker: { archivedAt: null } }, select: { workerId: true } } },
+      select: { id: true, name: true, members: { where: { worker: { archivedAt: null, role: { in: ['WORKER', 'SUPERVISOR'] } } }, select: { workerId: true } } },
       orderBy: { name: 'asc' },
     }),
   ])
