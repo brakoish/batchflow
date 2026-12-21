@@ -105,6 +105,7 @@ export async function POST(request: NextRequest) {
           },
           include: {
             steps: { orderBy: { order: 'asc' } },
+            assignments: { select: { workerId: true } },
           },
         })
       : null
@@ -233,16 +234,22 @@ export async function POST(request: NextRequest) {
         })
 
     return await withOperationalLock(session.user.organizationId, async tx => {
+      let assignedIds: string[] = []
       if (uniqueWorkerIds.length) {
-        const validWorkers = await tx.worker.count({
+        const validWorkers = await tx.worker.findMany({
           where: {
             id: { in: uniqueWorkerIds },
             archivedAt: null,
             organizationId: session.user.organizationId,
             role: { in: ['WORKER', 'SUPERVISOR'] },
           },
+          select: { id: true },
         })
-        if (validWorkers !== uniqueWorkerIds.length) {
+        assignedIds = uniqueWorkerIds.filter(workerId => validWorkers.some(worker => worker.id === workerId))
+        // A copied batch can list people archived since; leave them off the copy
+        // instead of refusing it. Anyone else who can't be assigned is an error.
+        const invalid = uniqueWorkerIds.filter(workerId => !assignedIds.includes(workerId) && !sourceBatch?.assignments.some(a => a.workerId === workerId))
+        if (invalid.length) {
           return NextResponse.json({ error: 'One or more workers are invalid' }, { status: 400 })
         }
       }
@@ -256,7 +263,7 @@ export async function POST(request: NextRequest) {
           baseUnit: recipe.baseUnit,
           priority: priority || 'NORMAL',
           organizationId: session.user.organizationId,
-          leadWorkerId: leadWorkerId ? String(leadWorkerId) : null,
+          leadWorkerId: leadWorkerId && assignedIds.includes(String(leadWorkerId)) ? String(leadWorkerId) : null,
           startDate: startDate ? new Date(startDate) : new Date(),
           dueDate: dueDate ? new Date(dueDate) : undefined,
           metrcBatchId: metrcBatchId || undefined,
@@ -270,8 +277,8 @@ export async function POST(request: NextRequest) {
           materialEvents: tracksMaterial && issuedQuantity
             ? { create: { workerId: session.user.workerId || null, actorName: session.user.name || session.user.role, type: 'ISSUE', quantity: issuedQuantity } }
             : undefined,
-          assignments: uniqueWorkerIds.length
-            ? { create: uniqueWorkerIds.map((workerId) => ({ workerId })) }
+          assignments: assignedIds.length
+            ? { create: assignedIds.map((workerId) => ({ workerId })) }
             : undefined,
           steps: {
             create: batchSteps,
