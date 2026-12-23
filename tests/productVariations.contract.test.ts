@@ -9,7 +9,7 @@ test('products view manages variations without deleting historical identities', 
   const archiveRoute = fs.readFileSync('app/api/products/[id]/variations/[variationId]/route.ts', 'utf8')
 
   assert.match(page, /variations:\s*\{/)
-  assert.match(manager, /Products & variations/)
+  assert.match(manager, /CatalogTabs/)
   assert.match(manager, /Add strain or flavor/)
   assert.match(manager, /Existing history stays intact/)
 
@@ -17,6 +17,6 @@ test('products view manages variations without deleting historical identities', 
   assert.match(createRoute, /name: \{ equals: name, mode: 'insensitive' \}/)
   assert.match(createRoute, /archivedAt: null/)
   assert.match(archiveRoute, /product: \{ organizationId: session\.user\.organizationId \}/)
-  assert.match(archiveRoute, /data: \{ archivedAt: body\.archived \? new Date\(\) : null \}/)
+  assert.match(archiveRoute, /data: name \? \{ name \} : \{ archivedAt: body\.archived \? new Date\(\) : null \}/)
   assert.doesNotMatch(archiveRoute, /\.delete\(/)
 })

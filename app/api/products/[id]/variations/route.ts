@@ -1,3 +1,4 @@
+import { splitNames, sameName } from '@/lib/catalog'
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { requireSupervisorOrOwner } from '@/lib/auth'
@@ -8,13 +9,22 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     const { id } = await params
     const body = await request.json()
     const name = String(body.name || '').trim().slice(0, 120)
-    if (!name) return NextResponse.json({ error: 'Variation name is required' }, { status: 400 })
+    if (!name && !body.names) return NextResponse.json({ error: 'Variation name is required' }, { status: 400 })
 
     const product = await prisma.product.findFirst({
       where: { id, organizationId: session.user.organizationId, archivedAt: null },
       select: { id: true },
     })
     if (!product) return NextResponse.json({ error: 'Product not found' }, { status: 404 })
+
+    if (body.names) {
+      const names = splitNames(String(body.names))
+      if (!names.length || names.some(n => n.length > 120)) return NextResponse.json({ error: 'Use 1–120 characters per variation.' }, { status: 400 })
+      const existing = await prisma.productVariation.findMany({ where: { productId: id }, select: { name: true } })
+      const data = names.filter(n => !existing.some(v => sameName(v.name, n))).map(name => ({ name, productId: id }))
+      const { count } = await prisma.productVariation.createMany({ data, skipDuplicates: true })
+      return NextResponse.json({ count })
+    }
 
     const existing = await prisma.productVariation.findFirst({
       where: { productId: id, name: { equals: name, mode: 'insensitive' } },

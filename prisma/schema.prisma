@@ -237,6 +237,7 @@ model Recipe {
   createdAt      DateTime      @default(now())
   archivedAt     DateTime?
   steps          RecipeStep[]
+  revisions      RecipeRevision[]
   batches        Batch[]
   units          RecipeUnit[]
   products       Product[]
@@ -318,7 +319,20 @@ model RecipeUnit {
   @@index([recipeId])
 }
 
+model RecipeRevision {
+  id        String   @id @default(cuid())
+  recipeId  String
+  recipe    Recipe   @relation(fields: [recipeId], references: [id], onDelete: Cascade)
+  actor     String
+  changes   String[]
+  createdAt DateTime @default(now())
+
+  @@index([recipeId, createdAt])
+}
+
 model RecipeStep {
+  isOutput       Boolean @default(false)
+  dependsOnOrder Int?
   id          String        @id @default(cuid())
   recipeId    String
   recipe      Recipe        @relation(fields: [recipeId], references: [id], onDelete: Cascade)
@@ -507,6 +521,8 @@ model ShiftCorrectionRequest {
 }
 
 model BatchStep {
+  isOutput              Boolean @default(false)
+  dependsOnRecipeStepId String?
   id                String        @id @default(cuid())
   batchId           String
   batch             Batch         @relation(fields: [batchId], references: [id], onDelete: Cascade)

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { CheckCircleIcon, HashtagIcon, PencilSquareIcon, ChevronUpIcon, ChevronDownIcon, XMarkIcon, PlusIcon } from '@heroicons/react/24/solid'
+import { recipeError, reorderSteps } from '@/lib/catalog'
 import { haptic } from '@/lib/haptic'
 import MeasurementUnitPicker from '@/app/components/MeasurementUnitPicker'
 import { baseStepsForCategory, PROCESSING_CATEGORIES, type ProcessingCategory } from '@/lib/processingCategories'
@@ -19,14 +20,15 @@ import { baseStepsForCategory, PROCESSING_CATEGORIES, type ProcessingCategory } 
 //   bigger  : ratio = count × basedOnRatio
 //   smaller : ratio = basedOnRatio / count   (fractional — requires Float in DB)
 type UnitDef = { name: string; count: number; basedOn?: string; direction?: 'bigger' | 'smaller' }
-type StepDef = { id?: string; name: string; notes: string; type: 'CHECK' | 'COUNT' | 'ENTRY'; unitName: string; entryUnit: string }
+type Settings = { isOutput?: boolean; dependsOnOrder?: number | null; materials?: {name: string; quantityPerUnit: number; unit: string}[] }
+type StepDef = Settings & { id?: string; name: string; notes: string; type: 'CHECK' | 'COUNT' | 'ENTRY'; unitName: string; entryUnit: string }
 type ProductDef = { id?: string; name: string; brand: string; materialWeightGrams: string; variations: string }
 type AvailableProduct = { id: string; name: string; brand: string | null; recipeId: string; unitsPerCase: number | null; materialWeightGrams?: number | null; variations?: { name: string }[] }
 type EditRecipe = {
   id: string; name: string; brand: string | null; description: string | null; baseUnit: string; category?: string
   units: { name: string; ratio: number }[]
   products: { id: string; name: string; brand: string | null; materialWeightGrams?: number | null; variations?: { name: string }[] }[]
-  steps: { id: string; name: string; notes: string | null; type: string; unit: { name: string } | null; entryUnit?: string | null }[]
+  steps: (Settings & { id: string; name: string; notes: string | null; type: string; unit: { name: string } | null; entryUnit?: string | null })[]
 } | null
 
 function parseRelationCount(value: string) {
@@ -38,7 +40,11 @@ function formatRelationCount(value: number) {
   return Number.isInteger(value) ? value.toLocaleString() : value.toLocaleString(undefined, { maximumFractionDigits: 4 })
 }
 
-export default function RecipeBuilder({ editRecipe, availableProducts, onDone }: { editRecipe?: EditRecipe; availableProducts: AvailableProduct[]; onDone?: () => void }) {
+export default function RecipeBuilder({ editRecipe, availableProducts, library, onDone }: { library: NonNullable<EditRecipe>[]; editRecipe?: EditRecipe; availableProducts: AvailableProduct[]; onDone?: () => void }) {
+  const [scope, setScope] = useState('')
+  const shared = (editRecipe?.products.length || 0) > 1
+  const fork = shared && scope && scope !== 'all'
+  const dragged = useRef<number | null>(null)
   const isEdit = !!editRecipe
   const [name, setName] = useState(editRecipe?.name || '')
   const [category, setCategory] = useState<ProcessingCategory>((editRecipe?.category as ProcessingCategory) || 'OTHER')
@@ -70,7 +76,7 @@ export default function RecipeBuilder({ editRecipe, availableProducts, onDone }:
   const [steps, setSteps] = useState<StepDef[]>(
     editRecipe?.steps.length
       ? editRecipe.steps.map(s => ({
-          id: s.id,
+          id: s.id, isOutput: s.isOutput, dependsOnOrder: s.dependsOnOrder, materials: s.materials,
           name: s.name,
           notes: s.notes || '',
           type: s.type as 'CHECK' | 'COUNT' | 'ENTRY',
@@ -82,7 +88,7 @@ export default function RecipeBuilder({ editRecipe, availableProducts, onDone }:
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [advancedOpen, setAdvancedOpen] = useState(isEdit && !!editRecipe?.units.length)
-  const [expandedStep, setExpandedStep] = useState<number | null>(0)
+  const [expandedStep, setExpandedStep] = useState<number | null>(isEdit ? null : 0)
   const router = useRouter()
 
   useEffect(() => {
@@ -157,17 +163,19 @@ export default function RecipeBuilder({ editRecipe, availableProducts, onDone }:
   }
   const removeStep = (i: number) => {
     if (steps.length <= 1) return
-    setSteps(steps.filter((_, idx) => idx !== i))
+    setSteps(reorderSteps(steps, i))
     setExpandedStep((current) => current === i ? null : current != null && current > i ? current - 1 : current)
   }
   const updateStep = (i: number, field: string, value: string) => {
-    const s = [...steps]; (s[i] as any)[field] = value; setSteps(s)
+    setSteps(steps.map((s, index) => index !== i ? s : {
+      ...s, [field]: value, ...(field === 'type' && value !== 'COUNT' ? { isOutput: false, unitName: '' } : {}),
+    }))
   }
   const moveStep = (i: number, dir: 'up' | 'down') => {
     const t = dir === 'up' ? i - 1 : i + 1
     if (t < 0 || t >= steps.length) return
     haptic('light')
-    const s = [...steps]; [s[i], s[t]] = [s[t], s[i]]; setSteps(s)
+    setSteps(reorderSteps(steps, i, t))
     setExpandedStep(t)
   }
 
@@ -209,6 +217,11 @@ export default function RecipeBuilder({ editRecipe, availableProducts, onDone }:
   }
 
   const validationError = (() => {
+    if (shared && !scope) return 'Choose which items these changes should affect.'
+    if (fork && !products.some(p => p.id === scope)) return 'Choose an item for the copy.'
+    const invalid = recipeError(steps, trimmedUnits.map(u => ({ name: u.name, ratio: u.count })))
+    if (invalid) return invalid
+    if (trimmedUnits.some(u => u.name.toLowerCase() === baseUnit.trim().toLowerCase())) return 'Packages need a different name from the counted unit.'
     if (!name.trim()) return 'Give your recipe a name — like "1g Pre-Rolls" or "Flower Jars"'
     if (!baseUnit.trim()) return 'What are you counting? Enter a base unit like "bags", "jars", or "pre-rolls"'
     if (!steps.some(s => s.name.trim())) return 'Add at least one step so your team knows what to do'
@@ -229,24 +242,30 @@ export default function RecipeBuilder({ editRecipe, availableProducts, onDone }:
     if (validationError) {
       setError(validationError)
       const labels = Array.from(formRef.current?.querySelectorAll('label') || [])
-      const purpose = !name.trim() ? 'Workflow name' : !baseUnit.trim() ? 'Counted unit' : !steps.some(s => s.name.trim()) ? 'Step name 1' : products.some(p => p.name.trim() && !p.brand.trim()) ? `Brand ${products.findIndex(p => p.name.trim() && !p.brand.trim()) + 1}` : ''
+      const purpose = !name.trim() ? 'Recipe name' : !baseUnit.trim() ? 'Counted unit' : !steps.some(s => s.name.trim()) ? 'Step name 1' : products.some(p => p.name.trim() && !p.brand.trim()) ? `Brand ${products.findIndex(p => p.name.trim() && !p.brand.trim()) + 1}` : ''
       const field = labels.find(label => purpose && label.textContent?.trim().startsWith(purpose))?.querySelector<HTMLElement>('input,select,textarea')
       if (field) { field.focus(); field.scrollIntoView({ block: 'center' }) }
       else { const summary = formRef.current?.querySelector<HTMLElement>('[data-validation-summary]'); summary?.focus() }
       return
     }
+    const chosen = fork ? products.filter(p => p.id === scope) : products
+    const moving = chosen.filter(p => p.id && (fork || !editRecipe?.products.some(item => item.id === p.id)))
+    const omitted = !fork && editRecipe?.products.filter(p => !chosen.some(c => c.id === p.id && c.name.trim()))
+    if (omitted && omitted.length && !confirm('Archive these items? ' + omitted.map(p => p.name).join(', '))) return
+    if (moving.length && !confirm('Move ' + moving.map(p => p.name).join(', ') + ' to this recipe for future batches? Their history will stay attached.')) return
     const validSteps = steps.filter(s => s.name.trim())
     haptic('medium')
     setLoading(true); setError('')
     try {
-      const url = isEdit ? `/api/recipes/${editRecipe!.id}` : '/api/recipes'
-      const method = isEdit ? 'PUT' : 'POST'
+      const url = isEdit && !fork ? `/api/recipes/${editRecipe!.id}` : '/api/recipes'
+      const method = isEdit && !fork ? 'PUT' : 'POST'
       const res = await fetch(url, {
         method,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name, description: description || undefined, baseUnit, category,
-          products: products.map(product => ({ id: product.id, name: product.name.trim(), brand: product.brand.trim(), materialWeightGrams: product.materialWeightGrams || null, variations: product.variations.split(',').map(value => value.trim()).filter(Boolean) })).filter(product => product.name),
+          name: fork ? name + ' · ' + chosen[0].name : name.trim(), description: description || null, baseUnit, category,
+          confirmedMoves: moving.map(p => p.id), affectedIds: editRecipe?.products.map(p => p.id),
+          products: chosen.map(product => ({ id: product.id, name: product.name.trim(), brand: product.brand.trim(), materialWeightGrams: product.materialWeightGrams || null, variations: product.variations.split(',').map(value => value.trim()).filter(Boolean) })).filter(product => product.name),
           // Submit each unit's ratio in base-units-per-1-of-this-unit.
           // getBaseRatio already honors direction ('bigger' multiplies, 'smaller' divides).
           units: units.filter(u => u.name.trim()).map(u => ({
@@ -254,6 +273,7 @@ export default function RecipeBuilder({ editRecipe, availableProducts, onDone }:
             ratio: getBaseRatio(u.name),
           })),
           steps: validSteps.map(s => ({
+            materials: s.materials, isOutput: s.isOutput, dependsOnOrder: s.dependsOnOrder,
             id: s.id, name: s.name, notes: s.notes || undefined, type: s.type, unitName: s.unitName || undefined, entryUnit: s.type === 'ENTRY' ? s.entryUnit || 'g' : undefined,
           })),
         }),
@@ -278,6 +298,28 @@ export default function RecipeBuilder({ editRecipe, availableProducts, onDone }:
         {isEdit ? 'Edit Recipe' : 'New Recipe'}
       </h2>
       <fieldset disabled={loading} aria-busy={loading} className="space-y-8 min-w-0">
+        {shared && <section className="rounded-xl bg-amber-500/10 p-4 text-sm">
+          <strong>Shared by {editRecipe!.products.length} items</strong>
+          <p className="my-2">{editRecipe!.products.map(p => [p.brand, p.name].join(' · ')).join(', ')}</p>
+          <label>Apply changes to
+            <select className="catalog-field mt-2" value={scope} onChange={e => setScope(e.target.value)}>
+              <option value="">Choose before saving</option><option value="all">All items using this recipe</option>
+              {editRecipe!.products.map(p => <option key={p.id} value={p.id}>Independent copy for {p.brand} · {p.name}</option>)}
+            </select>
+          </label>
+          <p className="mt-2">Existing batches keep their steps. {fork && 'Only the selected item moves to a new recipe.'}</p>
+        </section>}
+        {library.some(r => r.id !== editRecipe?.id) && <label className="block text-sm font-medium">Copy steps and packaging
+          <select className="catalog-field mt-1" value="" onChange={e => {
+            const r = library.find(r => r.id === e.target.value)
+            if (!r || (steps.some(s => s.name) && !confirm('Replace these steps, category and packaging? Items will stay where they are.'))) return
+            setCategory(r.category as ProcessingCategory)
+            setBaseUnit(r.baseUnit)
+            setUnits(r.units.map(u => ({ name: u.name, count: u.ratio < 1 ? 1 / u.ratio : u.ratio, direction: u.ratio < 1 ? 'smaller' : 'bigger' })))
+            setSteps(r.steps.map(s => ({ ...s, id: undefined, notes: s.notes || '', type: s.type as StepDef['type'], unitName: s.unit?.name || '', entryUnit: s.entryUnit || 'g' })))
+            setExpandedStep(null)
+          }}><option value="">Choose a recipe to copy from</option>{library.filter(r => r.id !== editRecipe?.id).map(r => <option key={r.id} value={r.id}>{r.name}</option>)}</select>
+        </label>}
         {/* ── Recipe and products ── */}
         <div className="rounded-xl border border-border bg-card p-5">
           <p className="text-base text-foreground font-semibold block mb-1">Processing category</p>
@@ -285,14 +327,14 @@ export default function RecipeBuilder({ editRecipe, availableProducts, onDone }:
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
             {PROCESSING_CATEGORIES.map(option => <button key={option.value} aria-pressed={category === option.value} type="button" onClick={() => { setCategory(option.value); if (!isEdit && steps.length === 1 && !steps[0].name.trim()) applyCategoryBase(option.value) }} className={`bf-select-btn justify-center ${category === option.value ? 'bf-select-btn-active' : ''}`}>{option.label}</button>)}
           </div>
-          {category !== 'OTHER' && <button type="button" onClick={() => applyCategoryBase(category)} className="bf-btn bf-btn-secondary mt-3 w-full">Reset steps to {PROCESSING_CATEGORIES.find(option => option.value === category)?.label} base</button>}
+          {category !== 'OTHER' && <button type="button" onClick={() => { if (!steps.some(s => s.name.trim()) || confirm('Replace current steps with category defaults?')) applyCategoryBase(category) }} className="bf-btn bf-btn-secondary mt-3 w-full">Reset steps to {PROCESSING_CATEGORIES.find(option => option.value === category)?.label} base</button>}
 
           <div className="mt-5 border-t border-border pt-5">
-          <p className="text-base text-foreground font-semibold block mb-1">Name this production flow</p>
+          <p className="text-base text-foreground font-semibold block mb-1">Name this recipe</p>
           <p className="text-sm text-muted-foreground mb-3">
-            Make this workflow specific to one brand and product. Strains or flavors belong under it as variations.
+            Use one recipe for items that follow the same steps. Strains or flavors belong under it as variations.
           </p>
-          <label className="block min-w-0 w-full"><span className="block basis-full text-xs font-medium text-muted-foreground">Workflow name</span><input type="text" value={name} onChange={(e) => setName(e.target.value)}
+          <label className="block min-w-0 w-full"><span className="block basis-full text-xs font-medium text-muted-foreground">Recipe name</span><input type="text" value={name} onChange={(e) => setName(e.target.value)}
             placeholder="e.g., Charas Jars, 1g Pre-Roll Tins" disabled={loading}
             className="w-full px-4 py-3 min-h-[48px] rounded-xl bg-muted/50 border-2 border-border text-foreground text-base placeholder:text-muted-foreground/40 focus:outline-none focus:border-emerald-500 transition-all" /></label>
           </div>
@@ -302,12 +344,12 @@ export default function RecipeBuilder({ editRecipe, availableProducts, onDone }:
           </datalist>
 
           <div className="mt-4 border-t border-border pt-4">
-            <p className="text-sm font-semibold text-foreground">Finished products</p>
+            <p className="text-sm font-semibold text-foreground">Items using this recipe</p>
             <p className="mb-3 mt-1 text-xs text-muted-foreground">The sellable format this workflow makes. Example: Terp Selection · 3.5g Jar.</p>
             <div className="space-y-2">
-              {products.map((product, index) => (
+              {products.map((product, index) => (!fork || product.id === scope) && (
                 <div key={index} className="rounded-xl border border-border bg-muted/20 p-2">
-                  <div className="flex gap-2"><label className="block min-w-0 flex-1"><span className="block basis-full text-xs font-medium text-muted-foreground">{`Product name ${index + 1}`} </span><input type="text" value={product.name} onChange={(event) => setProducts(current => current.map((value, itemIndex) => itemIndex === index ? { ...value, name: event.target.value } : value))} placeholder="Finished item name" maxLength={120} disabled={loading} className="min-h-[46px] flex-1 rounded-xl border-2 border-border bg-muted/50 px-4 text-base text-foreground placeholder:text-muted-foreground/40 focus:border-emerald-500 focus:outline-none" /></label>
+                  <div className="flex gap-2"><label className="block min-w-0 flex-1"><span className="block basis-full text-xs font-medium text-muted-foreground">{`Item name ${index + 1}`} </span><input type="text" value={product.name} readOnly={!!product.id} title={product.id ? "Rename in Catalog → Items" : undefined} onChange={(event) => setProducts(current => current.map((value, itemIndex) => itemIndex === index ? { ...value, name: event.target.value } : value))} placeholder="Finished item name" maxLength={120} disabled={loading} className="min-h-[46px] flex-1 rounded-xl border-2 border-border bg-muted/50 px-4 text-base text-foreground placeholder:text-muted-foreground/40 focus:border-emerald-500 focus:outline-none" /></label>
                   <button type="button" onClick={() => setProducts(current => current.filter((_, itemIndex) => itemIndex !== index))} className="bf-icon-btn bf-icon-btn-danger" aria-label="Remove product">
                     <XMarkIcon className="h-5 w-5" />
                   </button></div>
@@ -320,17 +362,17 @@ export default function RecipeBuilder({ editRecipe, availableProducts, onDone }:
                 </div>
               ))}
             </div>
-            {(isEdit || products.length === 0) && <button type="button" onClick={() => setProducts(current => [...current, { name: '', brand: '', materialWeightGrams: '', variations: '' }])} disabled={loading} className="bf-btn bf-btn-secondary mt-3 w-full border-dashed">
-              <PlusIcon className="h-4 w-4" /> {products.length ? 'Add legacy shared product' : 'Add product'}
+            {!fork && (isEdit || products.length === 0) && <button type="button" onClick={() => setProducts(current => [...current, { name: '', brand: '', materialWeightGrams: '', variations: '' }])} disabled={loading} className="bf-btn bf-btn-secondary mt-3 w-full border-dashed">
+              <PlusIcon className="h-4 w-4" /> {products.length ? 'Add another item' : 'Add item'}
             </button>}
             <div className="mt-2 flex gap-2">
-              <label className="block min-w-0 min-w-0 flex-1"><span className="block basis-full text-xs font-medium text-muted-foreground">Existing product</span><select value={existingProductId} onChange={(event) => setExistingProductId(event.target.value)} className="min-h-[46px] min-w-0 flex-1 rounded-xl border border-input bg-card px-3 text-sm text-foreground">
-                <option value="">Use existing product…</option>
+              <label className="block min-w-0 min-w-0 flex-1"><span className="block basis-full text-xs font-medium text-muted-foreground">Existing item</span><select disabled={!!fork} value={existingProductId} onChange={(event) => setExistingProductId(event.target.value)} className="min-h-[46px] min-w-0 flex-1 rounded-xl border border-input bg-card px-3 text-sm text-foreground">
+                <option value="">Use existing item…</option>
                 {availableProducts.filter((option) => !products.some((product) => product.id === option.id)).map((option) => <option key={option.id} value={option.id}>{option.brand ? `${option.brand} · ` : ''}{option.name}</option>)}
               </select></label>
               <button type="button" disabled={!existingProductId} onClick={() => { const selected = availableProducts.find((option) => option.id === existingProductId); if (selected) setProducts((current) => [...current, { id: selected.id, name: selected.name, brand: selected.brand || '', materialWeightGrams: selected.materialWeightGrams?.toString() || '', variations: selected.variations?.map(variation => variation.name).join(', ') || '' }]); setExistingProductId('') }} className="bf-btn bf-btn-secondary">Add</button>
             </div>
-            <p className="mt-1 text-xs text-muted-foreground">Using an existing product moves it to this recipe. Its stock and batch history stay attached.</p>
+            <p className="mt-1 text-xs text-muted-foreground">Using an existing item moves it to this recipe. Its stock and batch history stay attached.</p>
           </div>
 
           <label className="block min-w-0 w-full mt-3"><span className="block basis-full text-xs font-medium text-muted-foreground">Description (optional)</span><input type="text" value={description} onChange={(e) => setDescription(e.target.value)}
@@ -517,6 +559,12 @@ export default function RecipeBuilder({ editRecipe, availableProducts, onDone }:
 
         {/* ── Steps ── */}
         <div className="rounded-xl border border-border bg-card p-5">
+          <label className="mb-5 block text-sm font-medium">Which count adds finished stock?
+            <select className="catalog-field mt-1" value={steps.findIndex(s => s.isOutput)} onChange={e => setSteps(steps.map((s, i) => ({ ...s, isOutput: i === Number(e.target.value) })))}>
+              <option value={-1}>Last count (automatic)</option>
+              {steps.map((s, i) => s.type === 'COUNT' && <option key={i} value={i}>{i + 1}. {s.name || 'Unnamed count'}</option>)}
+            </select>
+          </label>
           <p className="text-base text-foreground font-semibold block mb-1">Production steps</p>
           <p className="text-sm text-muted-foreground mb-1">
             List every step your team follows, in order. Think of it as the checklist someone would follow to make this product from start to finish.
@@ -527,13 +575,13 @@ export default function RecipeBuilder({ editRecipe, availableProducts, onDone }:
 
           <div className="space-y-3">
             {steps.map((step, i) => (
-              <div key={i} className={`overflow-hidden rounded-xl border ${expandedStep === i ? 'border-emerald-500/40 bg-emerald-500/5' : 'border-border bg-muted/30'}`}>
+              <div key={i} draggable={expandedStep !== i} onDragStart={() => { dragged.current = i }} onDragEnd={() => { dragged.current = null }} onDragOver={e => e.preventDefault()} onDrop={() => { if (dragged.current !== null) setSteps(reorderSteps(steps, dragged.current, i)); setExpandedStep(null) }} className={`overflow-hidden rounded-xl border ${expandedStep === i ? 'border-emerald-500/40 bg-emerald-500/5' : 'border-border bg-muted/30'}`}>
                 {/* Header with step number and controls */}
                 <div className="flex min-h-[58px] items-center gap-2 px-3 py-2">
                   <button type="button" aria-expanded={expandedStep === i} aria-controls={`recipe-step-${i}`} onClick={() => setExpandedStep(expandedStep === i ? null : i)} className="min-w-0 flex-1 text-left">
                     <span className="block text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Step {i + 1}</span>
                     <span className="block truncate text-sm font-semibold text-foreground">{step.name.trim() || 'Name this step'}</span>
-                    <span className="block text-xs text-muted-foreground">{step.type === 'CHECK' ? 'Checkpoint · mark done' : step.type === 'ENTRY' ? `Entry · record ${step.entryUnit || 'g'}` : `Count · ${step.unitName || baseUnit || 'finished units'}`}</span>
+                    <span className="block text-xs text-muted-foreground">{step.type === 'CHECK' ? 'Confirm · mark done' : step.type === 'ENTRY' ? `Entry · record ${step.entryUnit || 'g'}` : `Count · ${step.unitName || baseUnit || 'finished units'}`}</span>
                   </button>
                   <div className="flex items-center gap-0.5">
                     <button aria-label={`Move ${step.name || `step ${i + 1}`} up`} onClick={() => moveStep(i, 'up')} disabled={i === 0}
@@ -573,7 +621,7 @@ export default function RecipeBuilder({ editRecipe, availableProducts, onDone }:
                       }`}>
                       <CheckCircleIcon className="w-6 h-6 shrink-0" />
                       <div className="text-left">
-                        <div>Checkpoint</div>
+                        <div>Confirm</div>
                         <div className="text-xs opacity-70 font-normal">Mark done — no counting</div>
                       </div>
                       {step.type === 'CHECK' && <span className="ml-auto text-lg font-bold" aria-hidden="true">✓</span>}
@@ -584,7 +632,7 @@ export default function RecipeBuilder({ editRecipe, availableProducts, onDone }:
                       }`}>
                       <PencilSquareIcon className="w-6 h-6 shrink-0" />
                       <div className="text-left">
-                        <div>Entry</div>
+                        <div>Record weight</div>
                         <div className="text-xs opacity-70 font-normal">Record one measured value</div>
                       </div>
                       {step.type === 'ENTRY' && <span className="ml-auto text-lg font-bold" aria-hidden="true">✓</span>}
@@ -607,6 +655,14 @@ export default function RecipeBuilder({ editRecipe, availableProducts, onDone }:
                   <MeasurementUnitPicker className="mb-3" value={step.entryUnit} onChange={(value) => updateStep(i, 'entryUnit', value)} />
                 )}
 
+                {(i > 0 || step.dependsOnOrder != null) && <label className="block text-sm">Wait for
+                  <select className="catalog-field" value={step.dependsOnOrder ?? ''} onChange={e => setSteps(steps.map((s, j) => j === i ? { ...s, dependsOnOrder: Number(e.target.value) || null } : s))}>
+                    <option value="">No dependency</option>
+                    {step.dependsOnOrder != null && (step.dependsOnOrder < 1 || step.dependsOnOrder > i) && <option value={step.dependsOnOrder}>Choose an earlier step</option>}
+                    {steps.slice(0, i).map((s, j) => <option key={j} value={j + 1}>{j + 1}. {s.name}</option>)}
+                  </select>
+                  <span className="text-xs text-muted-foreground">Linked counts can only use quantities already recorded. Other links wait for completion or the first count in an open batch.</span>
+                </label>}
                 {/* Unit selector for COUNT steps */}
                 {step.type === 'COUNT' && units.filter(u => u.name.trim()).length > 0 && (
                   <div className="mb-3">
@@ -702,7 +758,7 @@ export default function RecipeBuilder({ editRecipe, availableProducts, onDone }:
         {/* ── Preview ── */}
         {steps.some(s => s.name.trim()) && (
           <div className="rounded-xl border border-border bg-card p-5">
-            <p className="text-base text-foreground font-semibold block mb-1">Preview</p>
+            <p className="text-base text-foreground font-semibold block mb-1">Worker preview</p>
             <p className="text-sm text-muted-foreground mb-4">
               Here&apos;s what your team will see for a 500 {baseUnit || 'unit'} batch:
             </p>

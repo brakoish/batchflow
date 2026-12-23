@@ -40,7 +40,7 @@ export async function POST(
     const batch = await prisma.batch.findFirst({
       where: { id, organizationId: session.user.organizationId },
       include: {
-        steps: { select: { order: true, type: true, name: true, completedQuantity: true, unitRatio: true } },
+        steps: { select: { order: true, type: true, name: true, isOutput: true, completedQuantity: true, unitRatio: true } },
         removals: { select: { quantity: true } },
       },
     })

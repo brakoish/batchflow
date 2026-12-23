@@ -105,7 +105,7 @@ export default function MoreMenu({ session, open, onClose }: Props) {
     : session.role === 'SUPERVISOR'
       ? [
           { href: '/stock', label: 'Stock', Icon: ClockIcon },
-          { href: '/products', label: 'Products', Icon: WrenchScrewdriverIcon },
+          { href: '/products', label: 'Catalog', Icon: WrenchScrewdriverIcon },
           { href: '/history', label: 'Batch history', Icon: ClockIcon },
           { href: '/tools', label: 'Tools', Icon: WrenchScrewdriverIcon },
           { href: '/announcements', label: 'Announcements', Icon: MegaphoneIcon },

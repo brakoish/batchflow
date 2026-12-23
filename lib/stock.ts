@@ -40,7 +40,7 @@ export async function getProductStock(organizationId: string) {
         product: { select: { id: true, name: true, brand: true } },
         steps: {
           orderBy: { order: 'asc' },
-          select: { name: true, order: true, type: true, completedQuantity: true, unitRatio: true },
+          select: { name: true, order: true, type: true, isOutput: true, completedQuantity: true, unitRatio: true },
         },
         removals: { select: { quantity: true } },
       },
@@ -101,19 +101,17 @@ export async function productBalance(
     prisma.batch.findMany({
       where: {
         organizationId,
-        recipeId,
-        productId,
+        ...(productId ? { productId } : { recipeId, productId: null }),
       },
       select: {
-        steps: { select: { name: true, order: true, type: true, completedQuantity: true, unitRatio: true } },
+        steps: { select: { name: true, order: true, type: true, isOutput: true, completedQuantity: true, unitRatio: true } },
         removals: { select: { quantity: true } },
       },
     }),
     prisma.stockAdjustment.findMany({
       where: {
         organizationId,
-        recipeId,
-        productId,
+        ...(productId ? { productId } : { recipeId, productId: null }),
       },
       select: { quantityDelta: true },
     }),

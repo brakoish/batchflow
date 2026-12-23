@@ -1,3 +1,4 @@
+import { dependencyLimit } from '@/lib/catalog'
 import { withOperationalLock } from '@/lib/operationalLock'
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
@@ -95,6 +96,10 @@ export async function POST(
 
     // A weight step keeps collecting weigh-ins as more material is opened.
     // Any other entry is still recorded once.
+    const limit = dependencyLimit(step, step.batch.steps)
+    if (limit !== null && (limit === 0 || quantity > limit)) {
+      return NextResponse.json({ error: 'Waiting for the linked step. Available now: ' + limit }, { status: 400 })
+    }
     const addingWeighIn = step.type === 'ENTRY' && isRecordedStepComplete(step) && isWeighInStep(step)
     if (step.type === 'ENTRY' && isRecordedStepComplete(step) && !addingWeighIn) {
       return NextResponse.json(
@@ -112,8 +117,6 @@ export async function POST(
     // Calculate ceiling (normalize across different unit ratios)
     const newTotal = getRecordedStepTotal(step.type, step.completedQuantity + quantity, step.type === 'ENTRY')
 
-    // Each station may record independently. The workflow order is guidance,
-    // while the station's own target remains the safety ceiling.
     if (step.type !== 'ENTRY' && step.targetQuantity != null && newTotal > step.targetQuantity) {
       return NextResponse.json(
         { error: `Cannot exceed target of ${step.targetQuantity}` },

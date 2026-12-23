@@ -48,5 +48,10 @@ export function baseStepsForCategory(category: ProcessingCategory) {
     { name: 'Package and label', notes: '', type: 'COUNT' as const, entryUnit: 'g', unitName: '', materials: [] },
     { name: 'Quality check', notes: '', type: 'CHECK' as const, entryUnit: 'g', unitName: '', materials: [] },
   ]
+  if (category === 'CONCENTRATE') return [
+    { name: 'Record input weight', notes: '', type: 'ENTRY' as const, entryUnit: 'g', unitName: '', materials: [] },
+    { name: 'Fill jars', notes: '', type: 'COUNT' as const, entryUnit: 'g', unitName: '', materials: [] },
+    { name: 'Seal and label', notes: '', type: 'COUNT' as const, entryUnit: 'g', unitName: '', materials: [] },
+  ]
   return []
 }

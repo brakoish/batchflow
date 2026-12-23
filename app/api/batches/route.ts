@@ -92,6 +92,9 @@ export async function POST(request: NextRequest) {
       },
     })
 
+    if (recipe && !sourceBatchId && (recipe.archivedAt || !recipe.steps.length)) {
+      return NextResponse.json({ error: 'Choose an active recipe with production steps.' }, { status: 400 })
+    }
     if (!recipe) {
       return NextResponse.json({ error: 'Recipe not found' }, { status: 404 })
     }
@@ -197,6 +200,8 @@ export async function POST(request: NextRequest) {
     const batchSteps = sourceBatch
       ? sourceBatch.steps.map((step) => applyItemCaseSize({
           recipeStepId: step.recipeStepId,
+          isOutput: step.isOutput,
+          dependsOnRecipeStepId: step.dependsOnRecipeStepId,
           name: step.name,
           order: step.order,
           type: step.type,
@@ -223,6 +228,8 @@ export async function POST(request: NextRequest) {
 
           return applyItemCaseSize({
             recipeStepId: step.id,
+            isOutput: step.isOutput,
+            dependsOnRecipeStepId: step.dependsOnOrder ? recipe.steps.find(s => s.order === step.dependsOnOrder)?.id : null,
             name: step.name,
             order: step.order,
             type: step.type,

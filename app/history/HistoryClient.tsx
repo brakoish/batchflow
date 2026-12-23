@@ -149,8 +149,9 @@ export default function HistoryClient({ initialBatches, timezone }: { timezone: 
               : new Date(batch.startDate).toLocaleDateString('en-US', { timeZone: timezone })
 
             return (
+              <div key={batch.id}>
               <Link
-                key={batch.id}
+
                 href={`/batches/${batch.id}`}
                 className="block rounded-xl border border bg-card p-4 hover:border-input hover:translate-y-[-1px] active:scale-[0.99] transition-all duration-150"
               >
@@ -207,6 +208,8 @@ export default function HistoryClient({ initialBatches, timezone }: { timezone: 
                   <p className="mt-2 text-xs font-medium text-blue-600 dark:text-blue-400">Report ready · {batch.completionReport.producedGrams == null ? `${batch.completionReport.producedUnits.toLocaleString()} produced` : `${batch.completionReport.producedGrams.toLocaleString()} g packed`} · {batch.completionReport.wasteGrams.toLocaleString()} g waste</p>
                 )}
               </Link>
+              <Link className="bf-btn bf-btn-ghost bf-btn-sm" href={'/batches/new?repeat=' + batch.id}>Repeat batch →</Link>
+              </div>
             )
           })}
         </div>

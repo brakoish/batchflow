@@ -76,7 +76,7 @@ export default function Header({ session, organizationName }: HeaderProps) {
 
   const ownerNavItems = [
     { href: '/batches', label: 'Work' },
-    { href: '/recipes', label: 'Recipes' },
+    { href: '/products', label: 'Catalog' },
     { href: '/analytics', label: 'Reports' },
     { href: '/org', label: 'Manage' },
   ]
@@ -84,7 +84,7 @@ export default function Header({ session, organizationName }: HeaderProps) {
   const supervisorNavItems = [
     { href: '/batches', label: 'Batches' },
     { href: '/stock', label: 'Stock' },
-    { href: '/recipes', label: 'Recipes' },
+    { href: '/products', label: 'Catalog' },
     { href: '/tools', label: 'Tools' },
   ]
 
@@ -102,7 +102,7 @@ export default function Header({ session, organizationName }: HeaderProps) {
 
   const ownerRouteGroups: Record<string, string[]> = {
     '/batches': ['/batches', '/stock', '/history'],
-    '/recipes': ['/recipes', '/products'],
+    '/products': ['/recipes', '/products'],
     '/analytics': ['/analytics'],
     '/org': ['/org', '/workers', '/teams', '/timesheet', '/reminders', '/announcements', '/tools'],
   }

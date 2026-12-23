@@ -3,8 +3,7 @@ import { getSession } from '@/lib/session'
 import { prisma } from '@/lib/prisma'
 import AppShell from '@/app/components/AppShell'
 import RecipesClient from './RecipesClient'
-import Link from 'next/link'
-import { ArchiveBoxIcon } from '@heroicons/react/24/outline'
+import CatalogTabs from '../products/CatalogTabs'
 
 const BATCH_OVERRIDE_RECIPE_NAME = '__batchflow_batch_overrides'
 
@@ -20,6 +19,7 @@ export default async function RecipesPage() {
       name: { not: BATCH_OVERRIDE_RECIPE_NAME },
     },
     include: {
+      revisions: { orderBy: { createdAt: 'desc' }, take: 20 },
       units: { orderBy: { order: 'asc' } },
       steps: { orderBy: { order: 'asc' }, include: { unit: true, materials: true } },
       products: { where: { archivedAt: null }, orderBy: { name: 'asc' }, include: { variations: { where: { archivedAt: null }, orderBy: { name: 'asc' } } } },
@@ -35,14 +35,8 @@ export default async function RecipesPage() {
   return (
     <AppShell session={session}>
 
-      <main className="max-w-5xl mx-auto px-4 py-5">
-        <div className="mb-5 flex items-center justify-between gap-3">
-          <h1 className="text-lg font-semibold tracking-tight text-foreground">Recipes</h1>
-          <Link href="/recipes/archived" className="bf-btn bf-btn-secondary">
-            <ArchiveBoxIcon className="h-4 w-4" />
-            Archived
-          </Link>
-        </div>
+      <main className="max-w-2xl mx-auto px-4 py-5 pb-24">
+        <CatalogTabs active="Recipes" />
         <RecipesClient initialRecipes={JSON.parse(JSON.stringify(recipes))} availableProducts={availableProducts} />
       </main>
     </AppShell>

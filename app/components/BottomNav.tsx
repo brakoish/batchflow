@@ -56,14 +56,14 @@ export default function BottomNav({ session }: Props) {
   // supervisors, Org settings, etc.) live in the More sheet.
   const ownerItems = [
     { href: '/batches', label: 'Work', Icon: HomeIcon, IconActive: HomeIconSolid },
-    { href: '/recipes', label: 'Recipes', Icon: BeakerIcon, IconActive: BeakerIconSolid },
+    { href: '/products', label: 'Catalog', Icon: BeakerIcon, IconActive: BeakerIconSolid },
     { href: '/analytics', label: 'Reports', Icon: ChartBarIcon, IconActive: ChartBarIconSolid },
     { href: '/org', label: 'Manage', Icon: Cog6ToothIcon, IconActive: Cog6ToothIconSolid },
   ]
 
   const supervisorItems = [
     { href: '/batches', label: 'Batches', Icon: QueueListIcon, IconActive: QueueListIconSolid },
-    { href: '/recipes', label: 'Recipes', Icon: BeakerIcon, IconActive: BeakerIconSolid },
+    { href: '/products', label: 'Catalog', Icon: BeakerIcon, IconActive: BeakerIconSolid },
     { href: '/shift', label: 'Shift', Icon: ClockIcon, IconActive: ClockIconSolid },
     { href: '/workers/me', label: 'My Day', Icon: ChartBarIcon, IconActive: ChartBarIconSolid },
   ]
@@ -78,7 +78,7 @@ export default function BottomNav({ session }: Props) {
 
   const ownerRouteGroups: Record<string, string[]> = {
     '/batches': ['/batches', '/dashboard', '/stock', '/history'],
-    '/recipes': ['/recipes', '/products'],
+    '/products': ['/recipes', '/products'],
     '/analytics': ['/analytics'],
     '/org': ['/org', '/workers', '/teams', '/timesheet', '/reminders', '/announcements', '/tools'],
   }

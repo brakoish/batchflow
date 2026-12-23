@@ -1,3 +1,4 @@
+import { violatesLink } from '@/lib/catalog'
 import { getProducedBaseUnits } from '@/lib/inventory'
 import { withOperationalLock } from '@/lib/operationalLock'
 import { NextRequest, NextResponse } from 'next/server'
@@ -72,6 +73,9 @@ export async function PATCH(
       return NextResponse.json({ error: 'Correction exceeds the station target' }, { status: 400 })
     }
     const removals = await prisma.batchRemoval.aggregate({ where: { batchId: log.batchStep.batchId }, _sum: { quantity: true } })
+    if (violatesLink(log.batchStep.batch.steps, log.batchStep, proposedTotal)) {
+      return NextResponse.json({ error: 'This correction conflicts with a linked step. Check both counts first.' }, { status: 409 })
+    }
     const proposedOutput = getProducedBaseUnits(log.batchStep.batch.steps.map(step => step.id === log.batchStepId ? { ...step, completedQuantity: proposedTotal } : step))
     if (proposedOutput < (removals._sum.quantity || 0)) {
       return NextResponse.json({ error: 'Output cannot be reduced below inventory already removed' }, { status: 409 })
@@ -185,6 +189,9 @@ export async function DELETE(
       return NextResponse.json({ error: 'Correction exceeds the station target' }, { status: 400 })
     }
     const removals = await prisma.batchRemoval.aggregate({ where: { batchId: log.batchStep.batchId }, _sum: { quantity: true } })
+    if (violatesLink(log.batchStep.batch.steps, log.batchStep, proposedTotal)) {
+      return NextResponse.json({ error: 'This correction conflicts with a linked step. Check both counts first.' }, { status: 409 })
+    }
     const proposedOutput = getProducedBaseUnits(log.batchStep.batch.steps.map(step => step.id === log.batchStepId ? { ...step, completedQuantity: proposedTotal } : step))
     if (proposedOutput < (removals._sum.quantity || 0)) {
       return NextResponse.json({ error: 'Output cannot be reduced below inventory already removed' }, { status: 409 })

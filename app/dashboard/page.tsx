@@ -19,7 +19,7 @@ export default async function DashboardPage() {
       orderBy: { startDate: 'desc' },
       select: {
         id: true, name: true, targetQuantity: true, baseUnit: true,
-        steps: { select: { name: true, order: true, type: true, completedQuantity: true, unitRatio: true } },
+        steps: { select: { name: true, order: true, type: true, isOutput: true, completedQuantity: true, unitRatio: true } },
       },
     }),
     prisma.shift.findMany({

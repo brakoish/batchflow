@@ -1,5 +1,7 @@
 'use client'
 
+import { dependencyLimit } from '@/lib/catalog'
+
 import DirectedTasks from '@/app/components/DirectedTasks'
 
 import { assignmentSummary } from '@/lib/assignmentSummary'
@@ -54,6 +56,7 @@ type BatchMaterialEvent = {
 }
 type StepMaterial = { name: string; quantityPerUnit: number; unit: string }
 type BatchStep = {
+  dependsOnRecipeStepId?: string | null
   id: string; recipeStepId: string; name: string; order: number; type: 'CHECK' | 'COUNT' | 'ENTRY'
   unitLabel: string; unitRatio: number
   targetQuantity: number | null; completedQuantity: number; status: string
@@ -911,7 +914,8 @@ export default function BatchDetailClient({
   const getSafeRemaining = (step: BatchStep) => {
     if (step.type === 'ENTRY') return null
     const targetRemaining = step.targetQuantity == null ? null : Math.max(0, step.targetQuantity - step.completedQuantity)
-    return targetRemaining
+    const limit = dependencyLimit(step, batch.steps)
+    return limit === null ? targetRemaining : Math.min(limit, targetRemaining ?? limit)
   }
 
   const canLogCountStep = (step: BatchStep) => {
@@ -920,11 +924,11 @@ export default function BatchDetailClient({
   }
 
   const canCompleteCheckStep = (step: BatchStep) => (
-    canWorkOnBatch && batch.status === 'ACTIVE' && !isSkippedStep(step) && step.type === 'CHECK' && step.status !== 'COMPLETED'
+    canWorkOnBatch && batch.status === 'ACTIVE' && !isSkippedStep(step) && step.type === 'CHECK' && step.status !== 'COMPLETED' && dependencyLimit(step, batch.steps) !== 0
   )
 
   const canRecordEntryStep = (step: BatchStep) => (
-    canWorkOnBatch && batch.status === 'ACTIVE' && !isSkippedStep(step) && step.type === 'ENTRY' && step.status !== 'COMPLETED'
+    canWorkOnBatch && batch.status === 'ACTIVE' && !isSkippedStep(step) && step.type === 'ENTRY' && step.status !== 'COMPLETED' && dependencyLimit(step, batch.steps) !== 0
   )
 
   // Weight steps keep taking weigh-ins after the first one, so staff weigh

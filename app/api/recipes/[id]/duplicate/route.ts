@@ -53,6 +53,7 @@ export async function POST(
           brand: source.brand,
           description: source.description,
           baseUnit: source.baseUnit,
+          revisions: { create: { actor: session.user.name, changes: ['Copied from ' + source.name] } },
           category: source.category,
           organizationId,
           units: {
@@ -79,6 +80,8 @@ export async function POST(
             type: step.type,
             entryUnit: step.entryUnit,
             order: step.order,
+            isOutput: step.isOutput,
+            dependsOnOrder: step.dependsOnOrder,
             unitId: unitName ? copiedUnitsByName.get(unitName) || null : null,
             materials: {
               create: step.materials.map((material) => ({

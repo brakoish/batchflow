@@ -449,8 +449,9 @@ export default function BatchListClient({
               }
 
               return (
+                <div key={batch.id}>
                 <Link
-                  key={batch.id}
+
                   href={`/batches/${batch.id}`}
                   aria-label={`Open ${heading.title} — ${heading.subtitle}`}
                   className={`batch-run-card group block rounded-xl border bg-card p-4 transition-colors duration-150 hover:border-foreground/20 hover:bg-muted/20 active:bg-muted/35 ${
@@ -509,6 +510,8 @@ export default function BatchListClient({
                     </span>
                   </div>
                 </Link>
+                <Link className="bf-btn bf-btn-ghost bf-btn-sm" href={'/batches/new?repeat=' + batch.id}>Repeat batch →</Link>
+                </div>
               )
             }
 

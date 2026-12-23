@@ -22,7 +22,7 @@ const sections = [
   {
     title: 'Products',
     items: [
-      { href: '/products', title: 'Products & variations', description: 'Manage brands, products, strains, and flavors', Icon: TagIcon },
+      { href: '/products', title: 'Catalog', description: 'Manage items, brands, variations and recipes', Icon: TagIcon },
     ],
   },
   {

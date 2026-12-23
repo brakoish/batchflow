@@ -22,7 +22,7 @@ function setup() {
   const byId = (id: string) => workers.find(w => w.id === id)!
   const memberRows = (where?: any) => team.members.map(byId).filter(w => matches(w, where?.worker)).map(worker => ({ workerId: worker.id, worker }))
   const prisma: any = {
-    recipe: { findMany: async () => [], findUnique: async () => ({ id: 'recipe', baseUnit: 'jars', units: [], steps: [] }) },
+    recipe: { findMany: async () => [], findUnique: async () => ({ id: 'recipe', baseUnit: 'jars', units: [], steps: [{ id: 'pack', order: 1, name: 'Pack', type: 'COUNT' }] }) },
     product: { findMany: async () => [] },
     worker: { findMany: async ({ where }: any) => workers.filter(w => matches(w, where)), count: async ({ where }: any) => workers.filter(w => matches(w, where)).length },
     workTeam: {
@@ -35,6 +35,7 @@ function setup() {
       createMany: async ({ data }: any) => { for (const row of data) { assert.ok(!team.members.includes(row.workerId), 'duplicate member'); team.members.push(row.workerId) } },
     },
     batch: {
+      findMany: async () => [],
       findFirst: async () => ({ ...source, recipe: { products: [] }, product: null }),
       create: async ({ data }: any) => { created.push(data); return { id: 'new' } },
     },

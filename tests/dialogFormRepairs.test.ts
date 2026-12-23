@@ -1,3 +1,4 @@
+import { recipeError } from '../lib/catalog'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -5,7 +6,7 @@ const source = (p: string) => readFileSync(p, 'utf8')
 const recipe = source('app/recipes/RecipeBuilder.tsx')
 const body = recipe.split('const validationError = (() => {')[1].split('  })()')[0]
 const validate = (patch: Record<string, unknown> = {}) => {
- const state = { name: 'Workflow', baseUnit: 'Jars', steps: [{ name: 'Pack' }], products: [{name:'Jar',brand:'Brand',materialWeightGrams:''}], duplicateUnits: [], duplicateSteps: [], missingStepUnits: [], trimmedUnits: [], ...patch }
+ const state = { shared: false, fork: false, recipeError, name: 'Workflow', baseUnit: 'Jars', steps: [{ name: 'Pack' }], products: [{name:'Jar',brand:'Brand',materialWeightGrams:''}], duplicateUnits: [], duplicateSteps: [], missingStepUnits: [], trimmedUnits: [], ...patch }
  return Function(...Object.keys(state), body)(...Object.values(state))
 }
 test('readiness and submit share exact validation including blank steps, brand, ratios and weights', () => {

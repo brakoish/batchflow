@@ -1,8 +1,9 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { useRouter } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { CheckCircleIcon, DocumentDuplicateIcon, HashtagIcon, PencilIcon, PencilSquareIcon, TrashIcon } from '@heroicons/react/24/solid'
+import { matchesItem } from '@/lib/catalog'
 import RecipeBuilder from './RecipeBuilder'
 import EmptyState from '@/app/components/EmptyState'
 import ConfirmModal from '@/app/components/ConfirmModal'
@@ -13,6 +14,7 @@ type Recipe = {
   units: { name: string; ratio: number }[]
   products: { id: string; name: string; brand: string | null; unitsPerCase: number | null; materialWeightGrams?: number | null; variations?: { name: string }[] }[]
   steps: { id: string; name: string; notes: string | null; type: string; unit: { name: string } | null; entryUnit?: string | null; materials: { name: string; quantityPerUnit: number; unit: string }[] }[]
+  revisions?: { id: string; createdAt: string; actor: string; changes: string[] }[]
   _count: { batches: number }
 }
 type AvailableProduct = { id: string; name: string; brand: string | null; recipeId: string; unitsPerCase: number | null; materialWeightGrams?: number | null; variations?: { name: string }[] }
@@ -27,7 +29,10 @@ type ConfirmAction = {
 export default function RecipesClient({ initialRecipes, availableProducts }: { initialRecipes: Recipe[]; availableProducts: AvailableProduct[] }) {
   const [recipes, setRecipes] = useState(initialRecipes)
   useEffect(() => setRecipes(initialRecipes), [initialRecipes])
-  const [editId, setEditId] = useState<string | null>(null)
+  const params = useSearchParams()
+  const [query, setQuery] = useState('')
+  const [editId, setEditId] = useState<string | null>(params.get('edit'))
+  const filtered = recipes.filter(r => matchesItem({ name: r.name }, r.category || '', query) || r.products.some(p => matchesItem(p, r.category || '', query)))
   const [deleting, setDeleting] = useState<string | null>(null)
   const [duplicating, setDuplicating] = useState<string | null>(null)
   const [error, setError] = useState('')
@@ -50,7 +55,7 @@ export default function RecipesClient({ initialRecipes, availableProducts }: { i
       }
       setRecipes((current) => [result.recipe, ...current])
       setEditId(result.recipe.id)
-      setSuccess(`${recipe.name} workflow duplicated. Products stay with the original recipe.`)
+      setSuccess(`${recipe.name} recipe duplicated. Items stay with the original recipe.`)
       window.setTimeout(() => setSuccess(''), 4000)
       window.scrollTo({ top: 0, behavior: 'smooth' })
     } catch {
@@ -63,11 +68,11 @@ export default function RecipesClient({ initialRecipes, availableProducts }: { i
   const handleDelete = async (id: string) => {
     const recipe = recipes.find(r => r.id === id)
     setConfirmAction({
-      title: 'Delete recipe?',
+      title: recipe?.products.length ? 'Archive recipe and hide its items from new batches?' : 'Remove recipe?',
       message: recipe?._count.batches
         ? `Remove ${recipe.name} from your recipe list? Existing batch history will be kept.`
         : `Delete ${recipe?.name || 'this recipe'} from your recipe list.`,
-      confirmLabel: 'Delete Recipe',
+      confirmLabel: recipe?.products.length || recipe?._count.batches ? 'Archive recipe' : 'Delete recipe',
       confirmStyle: 'danger',
       onConfirm: () => performDelete(id),
     })
@@ -97,23 +102,15 @@ export default function RecipesClient({ initialRecipes, availableProducts }: { i
 
   return (
     <div className="max-w-2xl mx-auto space-y-10">
-      {/* Builder — always on top */}
-      <RecipeBuilder
-        key={editId || 'new'}
-        editRecipe={editRecipe}
-        availableProducts={availableProducts}
-        onDone={() => { setEditId(null); router.refresh() }}
-      />
-
-      {/* Cancel edit button */}
-      {editId && (
-        <button
-          onClick={() => setEditId(null)}
-          className="bf-btn bf-btn-secondary bf-btn-full"
-        >
-          Cancel editing — create new instead
-        </button>
-      )}
+      {editId ? <>
+        <button className="bf-btn bf-btn-secondary mb-3" onClick={() => { setEditId(null); router.replace('/recipes') }}>← Back to recipes</button>
+        <RecipeBuilder key={editId} editRecipe={editRecipe} library={recipes}
+          availableProducts={availableProducts}
+          onDone={() => { setEditId(null); router.replace('/recipes'); router.refresh() }} />
+      </> : <div className="flex gap-2">
+        <input type="search" aria-label="Search recipes" className="catalog-field" placeholder="Search recipes or items" value={query} onChange={e => setQuery(e.target.value)} />
+        <button className="bf-btn bf-btn-primary shrink-0" onClick={() => setEditId('new')}>+ Recipe</button>
+      </div>}
 
       {error && (
         <div role="alert" className="rounded-xl border border-red-500/20 bg-red-500/10 px-4 py-3">
@@ -128,7 +125,8 @@ export default function RecipesClient({ initialRecipes, availableProducts }: { i
       )}
 
       {/* Existing Recipes */}
-      {recipes.length > 0 && (
+      {!editId && filtered.length === 0 && <p>No matching recipes.</p>}
+      {!editId && filtered.length > 0 && (
         <div>
           <div className="flex items-center gap-3 mb-4">
             <div className="flex-1 h-px bg-border" />
@@ -137,7 +135,7 @@ export default function RecipesClient({ initialRecipes, availableProducts }: { i
           </div>
 
           <div className="space-y-3">
-            {recipes.map((recipe) => {
+            {filtered.map((recipe) => {
               const isEditing = editId === recipe.id
               return (
                 <div
@@ -166,7 +164,7 @@ export default function RecipesClient({ initialRecipes, availableProducts }: { i
                         <span className="text-xs text-muted-foreground">· {recipe._count.batches} batch{recipe._count.batches !== 1 ? 'es' : ''}</span>
                       </div>
                       {recipe.products.length > 0 && (
-                        <p className="mt-1 text-xs text-muted-foreground">Products: {recipe.products.map(product => `${product.brand || 'Unassigned'} · ${product.name}${product.variations?.length ? ` (${product.variations.length} variations)` : ''}`).join(', ')}</p>
+                        <p className="mt-1 text-xs text-muted-foreground">Items · {recipe.products.map(product => `${product.brand || 'Unassigned'} · ${product.name}${product.variations?.length ? ` (${product.variations.length} variations)` : ''}`).join(', ')}</p>
                       )}
                     </div>
                     <div className="flex items-center gap-0.5 shrink-0 ml-2">
@@ -181,7 +179,7 @@ export default function RecipesClient({ initialRecipes, availableProducts }: { i
                           ? <span className="h-4 w-4 animate-spin rounded-full border-2 border-muted-foreground border-t-transparent" />
                           : <DocumentDuplicateIcon className="h-4 w-4" />}
                       </button>
-                      <button
+                      <button aria-label={'Edit ' + recipe.name}
                         onClick={() => {
                           setEditId(isEditing ? null : recipe.id)
                           if (!isEditing) window.scrollTo({ top: 0, behavior: 'smooth' })
@@ -192,7 +190,7 @@ export default function RecipesClient({ initialRecipes, availableProducts }: { i
                       >
                         <PencilIcon className="w-4 h-4" />
                       </button>
-                      <button onClick={() => handleDelete(recipe.id)} disabled={deleting === recipe.id}
+                      <button aria-label={'Remove ' + recipe.name} onClick={() => handleDelete(recipe.id)} disabled={deleting === recipe.id}
                         className="bf-icon-btn bf-icon-btn-danger">
                         <TrashIcon className="w-4 h-4" />
                       </button>
@@ -213,6 +211,13 @@ export default function RecipesClient({ initialRecipes, availableProducts }: { i
                       </div>
                     ))}
                   </div>
+                  {!!recipe.revisions?.length && <details className="mt-3 text-xs">
+                    <summary className="cursor-pointer font-medium">Recent changes</summary>
+                    {recipe.revisions.map(r => <div key={r.id} className="mt-2 border-t border-border pt-2 break-words">
+                      <strong>{r.actor} · {new Date(r.createdAt).toLocaleString()}</strong>
+                      {r.changes.map((c, i) => <p key={i}>{c}</p>)}
+                    </div>)}
+                  </details>}
                 </div>
               )
             })}
